@@ -11,6 +11,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
@@ -34,6 +35,22 @@ public final class SbxCliSandboxListAdapter implements SbxSandboxListPort {
 
     @Override
     public List<RunningSandbox> listRunningSandboxes() {
+        List<RunningSandbox> running = running(listAll());
+        log.info("sbx ls: running sandboxes {}", running.stream().map(RunningSandbox::name).toList());
+        return running;
+    }
+
+    /** Stopped sandboxes count too: one is registered right after {@code sbx env create}. */
+    @Override
+    public Optional<String> idOf(String name) {
+        return Arrays.stream(listAll())
+                .filter(s -> name.equals(s.name()) && s.id() != null)
+                .map(SandboxSummary::id)
+                .findFirst();
+    }
+
+    /** Every sandbox {@code sbx ls} lists, in any state; none when it fails. */
+    private SandboxSummary[] listAll() {
         List<String> command = new java.util.ArrayList<>();
         command.add(sbxBinary);
         command.add("ls");
@@ -50,19 +67,24 @@ public final class SbxCliSandboxListAdapter implements SbxSandboxListPort {
             int exitCode = process.waitFor();
             if (exitCode != 0) {
                 log.warn("sbx ls failed (exit {}): {}", exitCode, output);
-                return List.of();
+                return new SandboxSummary[0];
             }
-            List<RunningSandbox> running = parseRunningSandboxes(output, mapper);
-            log.info("sbx ls: running sandboxes {}", running.stream().map(RunningSandbox::name).toList());
-            return running;
+            return parse(output, mapper);
         } catch (Exception e) {
             log.error("Failed to invoke sbx ls", e);
-            return List.of();
+            return new SandboxSummary[0];
         }
     }
 
     static List<RunningSandbox> parseRunningSandboxes(String json, ObjectMapper mapper) throws Exception {
-        SandboxSummary[] sandboxes = mapper.readValue(json, SandboxSummary[].class);
+        return running(parse(json, mapper));
+    }
+
+    private static SandboxSummary[] parse(String json, ObjectMapper mapper) throws Exception {
+        return mapper.readValue(json, SandboxSummary[].class);
+    }
+
+    private static List<RunningSandbox> running(SandboxSummary[] sandboxes) {
         return Arrays.stream(sandboxes)
                 .filter(s -> "running".equals(s.status()))
                 .map(s -> new RunningSandbox(s.name(), s.id()))

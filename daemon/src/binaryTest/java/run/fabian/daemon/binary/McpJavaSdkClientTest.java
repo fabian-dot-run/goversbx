@@ -38,7 +38,7 @@ class McpJavaSdkClientTest {
 
             McpSchema.InitializeResult init = client.initialize();
             assertEquals("goversbx-network", init.serverInfo().name());
-            assertEquals(2, client.listTools().tools().size());
+            assertEquals(6, client.listTools().tools().size());
 
             var pending = client.callTool(McpSchema.CallToolRequest.builder("request_network_access")
                     .arguments(Map.of("host", "sdk.example", "reason", "sdk", "timeoutSeconds", 1)).build());

@@ -5,6 +5,7 @@ import run.fabian.daemon.sandboxidentity.application.port.SandboxRegistrationSto
 import run.fabian.daemon.sandboxidentity.application.port.SandboxRegistrationStore.RegistrationState;
 import run.fabian.daemon.sandboxidentity.application.port.SbxCustomSecretPort;
 import run.fabian.daemon.sandboxidentity.application.port.SbxSandboxListPort;
+import run.fabian.daemon.sandboxidentity.api.SandboxRef;
 import run.fabian.daemon.sandboxidentity.application.port.SbxSandboxListPort.RunningSandbox;
 
 import java.util.List;
@@ -77,7 +78,7 @@ class SandboxIdentityServiceTest {
         // supply itself must never resolve to an identity. The token resolves back to the name.
         assertNotEquals("sandbox-1", call.value());
         assertTrue(call.value().startsWith("gvsbx-"), call.value());
-        assertEquals(Optional.of("sandbox-1"), service.resolveSandboxName(call.value()));
+        assertEquals(Optional.of(new SandboxRef("sandbox-1", null)), service.resolveSandbox(call.value()));
     }
 
     @Test
@@ -106,14 +107,14 @@ class SandboxIdentityServiceTest {
         service.register("real-sandbox");
 
         // Only the minted token resolves to the sandbox.
-        assertEquals(Optional.of("real-sandbox"), service.resolveSandboxName(mintedToken.get()));
+        assertEquals(Optional.of(new SandboxRef("real-sandbox", null)), service.resolveSandbox(mintedToken.get()));
         // The raw placeholder does not - the sandbox isn't substituted yet.
-        assertEquals(Optional.empty(), service.resolveSandboxName("the-placeholder"));
+        assertEquals(Optional.empty(), service.resolveSandbox("the-placeholder"));
         // The sandbox's own name, supplied by hand, does not - this is the forgery F1 closes.
-        assertEquals(Optional.empty(), service.resolveSandboxName("real-sandbox"));
+        assertEquals(Optional.empty(), service.resolveSandbox("real-sandbox"));
         // Nor any other guessed value, nor a missing header.
-        assertEquals(Optional.empty(), service.resolveSandboxName("some-other-sandbox"));
-        assertEquals(Optional.empty(), service.resolveSandboxName(null));
+        assertEquals(Optional.empty(), service.resolveSandbox("some-other-sandbox"));
+        assertEquals(Optional.empty(), service.resolveSandbox(null));
     }
 
     @Test
@@ -226,7 +227,7 @@ class SandboxIdentityServiceTest {
         SandboxIdentityService secondRun = withStore(port, listing("durable"), store);
 
         // The token the proxy still substitutes resolves right away - no "please retry" ...
-        assertEquals(Optional.of("durable"), secondRun.resolveSandboxName(token));
+        assertEquals(Optional.of(new SandboxRef("durable", "id-of-durable")), secondRun.resolveSandbox(token));
         // ... and the incarnation counts as registered, so no second set-custom is issued.
         secondRun.registerAnyUnregisteredSandboxes();
         assertEquals(1, calls.size(), calls.toString());
@@ -247,8 +248,8 @@ class SandboxIdentityServiceTest {
 
         assertEquals(List.of("sb", "sb"), calls.stream().map(Call::sandboxName).toList());
         assertEquals(Set.of("sb@first-id", "sb@second-id"), store.saved.registeredIncarnations());
-        assertEquals(Optional.of("sb"), restarted.resolveSandboxName(calls.get(0).value()));
-        assertEquals(Optional.of("sb"), restarted.resolveSandboxName(calls.get(1).value()));
+        assertEquals(Optional.of(new SandboxRef("sb", "first-id")), restarted.resolveSandbox(calls.get(0).value()));
+        assertEquals(Optional.of(new SandboxRef("sb", "second-id")), restarted.resolveSandbox(calls.get(1).value()));
     }
 
     @Test
@@ -260,7 +261,32 @@ class SandboxIdentityServiceTest {
 
         assertEquals(1, store.saves);
         assertEquals(List.of("pre-warmed"), List.copyOf(store.saved.tokenToName().values()));
-        assertTrue(store.saved.registeredIncarnations().isEmpty());   // the admin path knows no incarnation id
+        assertTrue(store.saved.tokenToId().isEmpty());                // sbx ls does not list it: id unknown
+        assertTrue(store.saved.registeredIncarnations().isEmpty());
+    }
+
+    @Test
+    void explicitRegistrationLooksTheIdUpSoTheTokenNamesTheIncarnation() {
+        List<Call> calls = new CopyOnWriteArrayList<>();
+        SbxCustomSecretPort port = (sandboxName, targetHost, envVarName, placeholder, value) -> {
+            calls.add(new Call(sandboxName, targetHost, envVarName, placeholder, value));
+            return new SbxCustomSecretPort.Result(true, "ok");
+        };
+        MemoryStore store = new MemoryStore();
+        SandboxIdentityService service = withStore(port, listing("pre-warmed"), store);
+
+        service.register("pre-warmed");
+        String token = calls.get(0).value();
+
+        assertEquals(Optional.of(new SandboxRef("pre-warmed", "id-of-pre-warmed")), service.resolveSandbox(token));
+        assertEquals(Map.of(token, "id-of-pre-warmed"), store.saved.tokenToId());
+        assertEquals(Set.of("pre-warmed@id-of-pre-warmed"), store.saved.registeredIncarnations());
+        // the incarnation counts as registered: the reactive pass does not register it again
+        service.registerAnyUnregisteredSandboxes();
+        assertEquals(1, calls.size());
+        // and the id survives a restart
+        assertEquals(Optional.of(new SandboxRef("pre-warmed", "id-of-pre-warmed")),
+                withStore(port, listing(), store).resolveSandbox(token));
     }
 
     @Test
@@ -288,9 +314,9 @@ class SandboxIdentityServiceTest {
 
         // The state file is gone: the stale token doesn't resolve, one re-registration self-heals it.
         SandboxIdentityService restarted = withStore(port, listing("sb"), new MemoryStore());
-        assertFalse(restarted.resolveSandboxName(staleToken).isPresent());
+        assertFalse(restarted.resolveSandbox(staleToken).isPresent());
         restarted.registerAnyUnregisteredSandboxes();
         assertEquals(2, calls.size());
-        assertEquals(Optional.of("sb"), restarted.resolveSandboxName(calls.get(1).value()));
+        assertEquals(Optional.of(new SandboxRef("sb", "id-of-sb")), restarted.resolveSandbox(calls.get(1).value()));
     }
 }

@@ -1,6 +1,7 @@
 # Epic 0005: remote approvals over Matrix - decide a request from the phone, end-to-end encrypted
 
-Status: draft (2026-11-14) - nothing implemented, nothing spiked
+Status: draft (2026-11-14; the user answered the open questions on 2026-11-24, see the end) -
+nothing implemented, nothing spiked
 
 ## Problem
 
@@ -200,7 +201,7 @@ capped).
 Scenarios (Given/When/Then with test levels) are written per slice, after the spike - the
 contract depends on its outcome.
 
-## Open questions (for the user, before acceptance)
+## Open questions (answered 2026-11-24, see "Decisions" below)
 
 1. **Approve by reaction or by encrypted reply?** See "The decision reaction is not end-to-end
    protected". Proposal: reply by default, reaction as a switch for a self-run homeserver. Which
@@ -216,3 +217,14 @@ contract depends on its outcome.
    config keys plus a one-off `goversbx-daemon matrix-login`?
 6. **Bot account**: is asking the user to register one (and to create the room and invite it)
    acceptable for "easy entry", or should setup create the room and invite the approver itself?
+
+## Decisions (user, 2026-11-24)
+
+1. **Approve by encrypted reply by default; reaction as a switch** for a self-run homeserver. The
+   approver account is on **matrix.org** - so the reaction switch stays off for now.
+2. **A Rust helper (matrix-rust-sdk) in the repo and the Homebrew formula is acceptable** if the
+   spike shows Trixnity does not survive the native image.
+3. **One approver** (the user).
+4. **Dashboard auto-open stays** as it is while Matrix is connected.
+5. **`goversbx matrix setup`** as a new verb: it creates the room and invites the approver; the bot
+   account is registered by the user (question 6).

@@ -27,4 +27,14 @@ public interface NetworkAccessApi {
     Optional<NetworkAccessRequestView> awaitDecision(UUID requestId, Duration timeout);
 
     Optional<NetworkAccessRequestView> getStatus(UUID requestId);
+
+    /**
+     * Opens {@code host} for {@code sandbox} without asking a human, for a grant another context has
+     * already had a human approve (e.g. {@code credentialaccess}: the provider host behind an approved
+     * credential). Applies the sbx policy like an approval and records an already-APPROVED request
+     * ({@code decidedBy = "goversbx"}, the given reason) so it shows in the decided history and is
+     * published as decided. The host rules of {@link #hostRejectionReason} still apply: a rejected
+     * host throws a {@code RuntimeException} carrying that reason and nothing is applied.
+     */
+    NetworkAccessRequestView allowHost(String sandbox, String host, String reason);
 }

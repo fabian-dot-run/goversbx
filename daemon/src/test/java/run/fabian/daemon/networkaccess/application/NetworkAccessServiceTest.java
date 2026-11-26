@@ -203,4 +203,40 @@ class NetworkAccessServiceTest {
         assertTrue(guarded.list(null).isEmpty());
         assertFalse(unguarded.hostRejectionReason("localhost:8788").isPresent());
     }
+
+    @Test
+    void allowHostRecordsAnApprovedRequestAndAppliesThePolicyOnce() {
+        RecordingSbxPolicyPort sbx = new RecordingSbxPolicyPort();
+        NetworkAccessService service = new NetworkAccessService(new InMemoryRequestRepository(), sbx);
+        List<NetworkAccessRequestView> decided = new CopyOnWriteArrayList<>();
+        service.subscribe(new NetworkAccessListener() {
+            @Override
+            public void requestCreated(NetworkAccessRequestView request) {
+            }
+
+            @Override
+            public void requestDecided(NetworkAccessRequestView request) {
+                decided.add(request);
+            }
+        });
+
+        NetworkAccessRequestView view = service.allowHost("sandbox-1", "gitlab.example.com", "GitLab credential approved");
+
+        assertEquals(List.of(new Call("sandbox-1", "gitlab.example.com")), sbx.calls);
+        assertEquals(RequestStatus.APPROVED, view.status());
+        assertEquals("GitLab credential approved", view.reason());
+        assertEquals("goversbx", view.decidedBy());
+        assertEquals(List.of(view), service.list(RequestStatus.APPROVED));
+        assertEquals(List.of(view), decided);
+    }
+
+    @Test
+    void allowHostStillRejectsAnInvalidHost() {
+        RecordingSbxPolicyPort sbx = new RecordingSbxPolicyPort();
+        NetworkAccessService service = new NetworkAccessService(new InMemoryRequestRepository(), sbx);
+
+        assertThrows(InvalidHostException.class, () -> service.allowHost("sandbox-1", "**", "reason"));
+        assertTrue(sbx.calls.isEmpty());
+        assertTrue(service.list(null).isEmpty());
+    }
 }

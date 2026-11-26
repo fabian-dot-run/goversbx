@@ -26,7 +26,11 @@ import java.util.TreeSet;
  * {@link SandboxRegistrationStore} backed by one JSON file in the daemon's state directory
  * (next to {@code admin-token}):
  *
- * <pre>{"version":1,"registered":["name@id",...],"tokens":{"gvsbx-...":"name",...}}</pre>
+ * <pre>{"version":1,"registered":["name@id",...],"tokens":{"gvsbx-...":"name",...},
+ *  "tokenIds":{"gvsbx-...":"id",...}}</pre>
+ *
+ * <p>{@code tokenIds} (the {@code sbx ls} id each token's sandbox had) came later and only lists
+ * tokens whose id is known: a file without it loads, its tokens then resolve with an unknown id.
  *
  * <p>Writes go to a temp file in the same directory that is then moved over the real one, so a
  * crash mid-write leaves the previous state intact rather than a truncated file. The file holds
@@ -77,18 +81,25 @@ public final class FileSandboxRegistrationStore implements SandboxRegistrationSt
                     registered.add(key.asText());
                 }
             }
-            Map<String, String> tokens = new HashMap<>();
-            for (Map.Entry<String, JsonNode> entry : root.path("tokens").properties()) {
-                if (entry.getValue().isTextual() && !entry.getKey().isBlank() && !entry.getValue().asText().isBlank()) {
-                    tokens.put(entry.getKey(), entry.getValue().asText());
-                }
-            }
+            Map<String, String> tokens = textEntries(root.path("tokens"));
+            Map<String, String> tokenIds = textEntries(root.path("tokenIds"));
+            tokenIds.keySet().retainAll(tokens.keySet());
             log.info("Loaded {} sandbox registration(s) ({} identity token(s)) from {}", registered.size(), tokens.size(), file);
-            return new RegistrationState(registered, tokens);
+            return new RegistrationState(registered, tokens, tokenIds);
         } catch (IOException | RuntimeException e) {
             log.warn("Could not read the sandbox registration file {} - starting without saved registrations", file, e);
             return RegistrationState.empty();
         }
+    }
+
+    private static Map<String, String> textEntries(JsonNode object) {
+        Map<String, String> entries = new HashMap<>();
+        for (Map.Entry<String, JsonNode> entry : object.properties()) {
+            if (entry.getValue().isTextual() && !entry.getKey().isBlank() && !entry.getValue().asText().isBlank()) {
+                entries.put(entry.getKey(), entry.getValue().asText());
+            }
+        }
+        return entries;
     }
 
     @Override
@@ -99,6 +110,8 @@ public final class FileSandboxRegistrationStore implements SandboxRegistrationSt
         new TreeSet<>(state.registeredIncarnations()).forEach(registered::add);
         ObjectNode tokens = root.putObject("tokens");
         new TreeMap<>(state.tokenToName()).forEach(tokens::put);
+        ObjectNode tokenIds = root.putObject("tokenIds");
+        new TreeMap<>(state.tokenToId()).forEach(tokenIds::put);
 
         Path temp = null;
         try {

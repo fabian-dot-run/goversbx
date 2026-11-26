@@ -4,7 +4,56 @@ All notable changes to goversbx. The section of a release is what `gh release cr
 its notes (`scripts/release-notes.sh`), and what `brew info goversbx` points at. Format after
 [Keep a Changelog](https://keepachangelog.com/); versions follow semver (0.x: minor = feature).
 
-## Unreleased
+## 0.7.0 - 2026-11-26
+
+### Added
+
+- **GitLab credential requests.** An agent that needs GitLab access asks for a token instead of the
+  user pasting one: `list_credential_permissions` finds the narrowest fine-grained permissions,
+  `request_credential` asks for them on one project or group with a reason, `check_credential_status`
+  follows a pending request and `list_credentials` shows what the sandbox holds. The human sees the
+  request in a new credentials section of the dashboard and can untick permissions and shorten the
+  expiry before approving.
+- The sandbox never sees a token: it gets the placeholder `goversbx-gitlab-token-placeholder-v1`,
+  and sbx's proxy puts the real value into API calls (`PRIVATE-TOKEN`/`Authorization: Bearer`) and
+  git over HTTPS (user `oauth2`, placeholder as password).
+- One token per sandbox: every approval mints a new fine-grained personal access token for
+  everything the sandbox holds, swaps it in under the same placeholder and revokes the previous one.
+  Tokens expire (default 8 h, at most 7 days) and are revoked on GitLab when they do.
+- A credential belongs to the sandbox it was granted to, not to its name: a sandbox removed and
+  created again under the same name (as `goversbx run` does) starts with nothing - the old one's
+  token is revoked when the new one asks, never answered as "already held" or carried into its token.
+- No token is lost track of: every token id is saved in `credentials.json` before the token goes
+  anywhere, and a revoke that failed stays saved and is retried every minute and after a restart.
+  A daemon that stops in the middle of an approval revokes the half-done token when it starts again.
+- Uses `glab`'s login by default (gitlab.com or the instance in `glab`'s global config;
+  `GOVERSBX_GLAB` names the binary, `GOVERSBX_GITLAB_URL` overrides the instance). Without a usable
+  `glab`, a one-time GitLab setup in the dashboard takes the instance's `https://` URL and a command
+  that prints a token (exactly one line).
+- Approving without choosing an expiry (e.g. from a notification) never extends what a sandbox
+  already holds: the token keeps its current expiry, and when that is less than a minute away the
+  notification asks to decide in the dashboard.
+- Credential requests need the daemon in real mode (`GOVERSBX_SBX_DRY_RUN=false`); in dry-run they
+  are refused with that hint, listing permissions still works.
+- git over HTTPS needs no hand-built auth: the kit sets a git credential helper for the GitLab
+  instance in the sandbox (username `oauth2`, the placeholder), so plain `https://` clone/push URLs
+  work once the sandbox holds `download_code`/`push_code`. Add-only: an existing helper for that URL
+  is kept, and without git nothing happens. The tool answers name the instance's real API URL.
+- New kit arg `gitlabUrl` (default `https://gitlab.com`, `GOVERSBX_GITLAB_URL` in the sandbox) for
+  the instance the git helper is set for; `goversbx upgrade --exec` passes `GOVERSBX_GITLAB_URL`.
+- **Google Antigravity CLI (`agy`)** is a supported agent: the kit merges the goversbx MCP endpoint
+  into `~/.gemini/config/mcp_config.json` (an empty file left by a fresh agy login counts as `{}`),
+  links the skill into `~/.gemini/config/skills` and pre-allows the goversbx tools with
+  `mcp(goversbx-network/*)` in agy's `~/.gemini/antigravity-cli/settings.json`; needs `jq` in the sandbox.
+
+### Changed
+
+- `goversbx start`/`run` start the daemon from its state directory, not from the current project
+  directory; every command the daemon runs (`sbx`, `glab`) runs there too.
+- `request_network_access` and `request_credential` wait 25 s for a decision by default instead of
+  45 s: omp's MCP client gives up on a call after 30 s, so an omp agent lost every decision that
+  took longer. The skill says not to raise it unless the agent's client waits longer.
+
 
 ## 0.6.0 - 2026-11-14
 

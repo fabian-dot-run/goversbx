@@ -1,7 +1,83 @@
 # Implementation status
 
-Snapshot as of 2026-11-24, newest section first. This is the place to resume from. `docs/plan.md`
+Snapshot as of 2026-11-26, newest section first. This is the place to resume from. `docs/plan.md`
 has the full history and rationale (dated revision sections); `AGENTS.md` has the conventions.
+
+## Release 0.7.0 prepared (2026-11-26)
+
+Version is `0.7.0` in `build.gradle.kts` and `McpContext`; `CHANGELOG.md`'s Unreleased section is
+now `0.7.0` (`scripts/release-notes.sh 0.7.0` prints it). Epics 0004 (slices 1 and 2) and 0009 are
+committed with it and tagged `v0.7.0` locally, not pushed. `./gradlew check` and the launcher tests
+were green in the dev sandbox (JVM only). Before the push the user runs on the macOS host:
+`./gradlew :daemon:binaryTestNative` and the opt-in `GitLabCredentialTest` against gitlab.com.
+
+**Decided 2026-11-26 (user)**: agy ships in 0.7.0 on S5 alone; S6 (real agy session, M3-M6) and
+M5 without the skip-permissions flag are measured after the release.
+
+## Epic 0004 slices 1 and 2 implemented: GitLab credential requests (2026-11-25)
+
+`docs/specs/0004-credential-requests/slice-1.md` (status `implementing`) is implemented: the
+`credentialaccess` context (domain, service, ports; adapters for GitLab over HTTP with the user's
+token from `glab` or the dashboard setup, sbx custom secrets, `credentials.json`, the network host
+via the new `NetworkAccessApi.allowHost`), four MCP tools, admin routes, the dashboard section, the
+`AdminEventStream` move to `admin`, skill text, README, CHANGELOG (Unreleased → 0.7.0), threat
+model, AGENTS.md. A security review (read-only agent) found nine issues; all are fixed and pinned
+by tests (`CredentialHardeningTest` and unit tests). Findings 2 and 8 were fixed last, before 0.7.0:
+a credential belongs to a sandbox incarnation (`sbx ls` id; a recreated sandbox's request retires
+the old token instead of inheriting it), and every token id - pending revokes included - is saved in
+`credentials.json` before it goes anywhere and retried after a restart (spec S20-S23).
+
+Slice 2 (`slice-2.md`, accepted) is implemented too: the kit's `register-mcp.sh` sets a git
+credential helper for the instance (kit arg `gitlabUrl`, default `https://gitlab.com`; only answers
+`get` with `oauth2` + the placeholder; never overrides an existing helper for that URL), the
+answers carry the provider's real API URL (`apiUrl` in the views), and the skill says to use plain
+https git URLs. Launcher tests S1/S2 pin the helper (incl. `git credential fill`).
+
+Verified here (dev sandbox, JVM only, 2026-11-25): `./gradlew check` green - `:daemon:test` 213
+tests, `binaryTestJar` 95 (credential classes against `FakeGitLab`/`FakeGlab`/`FakeSbx`), the e2e
+suite compiles, `bash scripts/testing/test-launcher.sh` green, `verifyKitSkills`. Earlier smoke
+(before slice 2 and findings 2/8): the jar with fakes, a sandbox registered,
+`list_credential_permissions` and `request_credential` over MCP, the request approved with one
+permission unticked **in the dashboard in a real (headless) Chromium**, the agent's Approved answer
+listing what was left out, the minted value only on `set-custom`'s stdin and in no log or state file.
+
+**Not verified**: `binaryTestNative` (new routes, JSON types, `java.net.http`, the `sbx ls` id
+lookup and the pending-revoke path in the native image), the opt-in e2e `GitLabCredentialTest`
+(S17 + slice 2's S4) against real gitlab.com + sbx -
+`GOVERSBX_E2E_GITLAB_PROJECT=fabian.innoq/goversbx-spike ./gradlew :daemon:e2eTest --tests
+'run.fabian.daemon.e2e.GitLabCredentialTest'` on the host, register-mcp.sh under bash 3.2, and
+M2's second run (glab refresh after the OAuth token expired; the user chose not to wait).
+Building in a fresh dev sandbox needed network
+grants for `services.gradle.org`, `plugins.gradle.org`, `plugins-artifacts.gradle.org`,
+`repo.maven.apache.org`.
+
+Seen along the way: omp's MCP client gave up on `request_network_access` after 30 s while the tool
+itself waited up to the requested 120 s ("Request timeout after 30000ms"); with the tool's default
+of 45 s an omp agent lost every decision that took longer than 30 s. Fixed: both request tools now
+default to 25 s, and the skill says not to raise it (unit and contract suites still green).
+
+**Decided 2026-11-24 (user)**: 0.7.0 ships slices 1 and 2 of epic 0004 together, and the two
+security-review findings (recreated sandbox inherits a credential; failed revokes not persisted)
+are fixed before it. Slice 2 is accepted (kit sets the git credential helper, kit arg `gitlabUrl`,
+never overrides an existing helper, real API URL in the answers). After 0.7.0: spike 0006 and the
+epic 0007 spike (Atlassian Cloud, several sites, OAuth app shipped by goversbx, action scopes are
+enough). Epic 0005 (Matrix) has its answers too: encrypted reply (reaction switchable, off on
+matrix.org), Rust helper acceptable, one approver, auto-open stays, `goversbx matrix setup`.
+
+**Next**: the host runs above, then the user reviews and commits, version bump to 0.7.0
+(`build.gradle.kts` + `McpContext`), release.
+
+## Epic 0004 spec work (2026-11-24)
+
+Epic 0004 (credential requests) is accepted (2026-11-24:
+gitlab.com Free, own `glab` token, 8 h / max 7 days, project or group, own tool, auto-detect
+`glab`, GitLab's own fine-grained permissions discovered through `list_credential_permissions`,
+one token per sandbox rotated on every change). Its spike ran the same day on the host
+(`scripts/diagnose-gitlab-credentials.sh`, sbx 0.54.0, glab 1.131.0): a fine-grained PAT is minted
+with glab's OAuth token and revoked; git works through the proxy with the placeholder as Basic
+password (sbx substitutes inside Basic since 0.32.0); rotation under the same placeholder works
+live; `set-custom --env` does not reach a running sandbox; GitLab's GraphQL `accessTokenPermissions`
+is the catalog (686 permissions, "Experiment"). Details: the epic's facts 2, 3, 5, 9, 10.
 
 ## 0.6.0 published, epic 0003 done (2026-11-24)
 
@@ -17,11 +93,18 @@ Open, none of it blocking:
 - Not verified: `e2e-opencode.sh` step 4c, `e2e-claude.sh` on the host, step 5 (a real agent,
   needs `ANTHROPIC_API_KEY`) in every bash script; M8 (`kit add` under an attached agent session);
   whether omp-sbx's `omlx-provider.ts` survives the composition with `omp` + `omlx-mixin` (blocker
-  A - they compose, the file was not checked); the dashboard in a browser since slice 1.
-- Waiting for the user: epic 0004 (5 open questions), epic 0005 (6 open questions, then its
-  spike), spike 0006.
-
-**Next**: the user picks the next epic.
+  A - they compose, the file was not checked).
+- Epics 0005 (Matrix) and 0007 (Atlassian) have their questions answered (2026-11-24) and wait for
+  their spikes; spike 0006 waits too - all three after 0.7.0. Epic 0008 (GitHub credentials via the
+  user's own GitHub App, created by a dashboard click, key in the macOS keychain, installation
+  tokens) has its answers (2026-11-25); its spike comes after 0.7.0, before Atlassian.
+- Epic 0009 (Google Antigravity CLI `agy`, accepted 2026-11-25): `register_agy` in
+  `register-mcp.sh` (`~/.gemini/config/mcp_config.json` via jq, empty file = `{}`, skill in
+  `~/.gemini/config/skills`, permission `mcp(goversbx-network/*)`, no rule block unless measured),
+  launcher tests green; **`AntigravityKitTest` S5 green on the host** (2026-11-25, user report:
+  agent name `antigravity`, kit composes, entry/skill/permission written, identity flow works).
+  Open: S6 with a real agy session (`GOVERSBX_E2E_AGENTS=agy`, needs agy's Google login) for
+  M3-M6, and M5 without the skip-permissions flag. Ships with 0.7.0 unmeasured (decided 2026-11-26).
 
 ## Release 0.6.0 tagged (2026-11-14)
 

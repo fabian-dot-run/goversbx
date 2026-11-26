@@ -34,6 +34,8 @@ scripts/testing/record-client-fixtures.sh   # re-record real Claude Code/pi/open
 scripts/goversbx run                 # on the HOST, in a project dir: daemon, user defaults, sbxenv.yaml, sbx env create/run
 scripts/e2e-claude.sh                # end-to-end test on a real sbx HOST (not from inside a sandbox)
 scripts/diagnose-substitution.sh     # on the HOST: which `set-custom --host` forms the proxy substitutes
+scripts/diagnose-gitlab-credentials.sh  # on the HOST: epic 0004 spike (fine-grained PAT, git auth forms, set-custom)
+scripts/diagnose-glab-token.sh       # on the HOST: epic 0004 slice 1 measurements M1-M5 (glab token, refresh, group scope)
 ```
 
 `./gradlew :daemon:e2eTest` is the e2e suite proper (`GOVERSBX_E2E_*` knobs in `E2eConfig`; runs on the host
@@ -83,7 +85,12 @@ run it against the stub `scripts/testing/fake-sbx` (usage in its header); the sa
   type, sbx interaction or error path needs a test in `src/binaryTest`, and `binaryTestNative` must
   pass before a release (`scripts/package-release.sh` and the release workflow run it).
 - `src/binaryTest` is black-box on purpose: it must not depend on daemon classes (no
-  `main` output on its classpath), only HTTP/MCP plus `FakeSbx`. Error paths count: v0.2.0's
+  `main` output on its classpath), only HTTP/MCP plus test fakes: `FakeSbx`, `FakeGitLab` (an HTTP
+  server in the test JVM) and `FakeGlab` (a `sh` script). `DaemonProcess` points `GOVERSBX_GLAB` at
+  a non-existent path unless a test passes a fake glab. The approval test that opens network access
+  to the GitLab host (S14) runs only on the JVM daemon: it maps `gitlab.binary-test` to `127.0.0.1`
+  via `-Djdk.net.hosts.file` (`allowHost` rejects IP literals and `localhost`), handed over through
+  `JAVA_TOOL_OPTIONS`, which only a JVM reads - so `binaryTestNative` skips it. Error paths count: v0.2.0's
   binary also answered every MCP error with a 500, because Jackson serializing an exception needs
   `Throwable` reflection - found by the suite, not by hand.
 - native-image can't cross-compile: the macOS arm64 binary is built on an Apple Silicon runner
@@ -129,6 +136,29 @@ why). Internally it is split into bounded contexts under `daemon/src/main/java/r
   3 agent needed - nothing is written with 3). The home directory is `$HOME` first, like sbx's Go
   `os.UserHomeDir`, so both mean the same file (and tests can redirect it).
 
+- **`credentialaccess`** - credential requests (spec 0004, slice 1: GitLab). Same layering as
+  `networkaccess`: `domain` (`Permission`, `PermissionCatalog`, `Scope`, `SandboxCredential`, ...)
+  → `application` (`CredentialAccessService`, ports `CredentialProvider`, `SandboxSecretPort`,
+  `CredentialStore`, `HostAccessPort`) → `adapter`, published `api.CredentialAccessApi` for the
+  `mcp` tools (`list_credential_permissions`, `request_credential`, `check_credential_status`,
+  `list_credentials`). The GitLab provider talks HTTP to the instance with **the user's own token**,
+  read per call from `glab` (`GOVERSBX_GLAB`, default `glab`; instance = glab's host from its
+  **global** config, `config get host -g`, or `GOVERSBX_GITLAB_URL`) or from the command configured
+  once in the dashboard (`~/.config/goversbx/gitlab.properties`, wins over glab; https only). glab,
+  the token command and `sbx` run in the state dir (`DaemonConfig.workingDirectory()`, and the
+  launcher starts the daemon there): never in a project a sandbox can write to. **One token per
+  sandbox**: every approval is a rotation - mint(union) → save (new id as a pending revoke) → attach
+  (`sbx secret set-custom --value-stdin`, always the placeholder literal
+  `goversbx-gitlab-token-placeholder-v1`) → save (credential, previous id pending) → revoke the
+  previous token → save; keep that order: **every token id is in `credentials.json` before it can be
+  anywhere else**, and pending revokes are retried every tick and after a restart (a failed first
+  save aborts before the attach). `CredentialStore.save` throws - don't swallow it in the adapter.
+  A credential belongs to a sandbox **incarnation** (`sandboxId`, the `sbx ls` id): one of another id
+  under the same name is from a removed sandbox and is retired, never merged or "already held".
+  Never put a token value in a log line, argv, a file or an answer (`MintedToken.toString`
+  hides it). Requests are refused in dry-run (`GOVERSBX_SBX_DRY_RUN=true`). Grants persist in
+  `$GOVERSBX_STATE_DIR/credentials.json` (scopes, token ids, expiry, pending revokes - no values).
+
 **The rule**: a bounded context must never import another one's `domain`, `.application`, or
 `.adapter` directly - only its published `.api` package. This is enforced by convention/code
 review, not by the Java module system (JPMS would be real overkill here given Jetty/Reactor aren't
@@ -172,10 +202,13 @@ those ports (`adapter.persistence`, `adapter.sbx`) and hosts the driving HTTP ad
   (`McpContext.build` is passed `selfAdminPort`) - keep that too.
 - The `admin` package holds daemon-wide infrastructure wired by `Main` (not a bounded context):
   `DaemonConfig` (admin token + the user-editable `~/.config/goversbx/config.properties`, env overrides
-  via `GOVERSBX_*`), `AdminTokenFilter`, `BrowserOpener`, and `DashboardAutoOpener`. The auto-opener
-  opens the dashboard on a request only when no dashboard is connected - "connected" = the admin event
-  stream has a live SSE client (`AdminEventStream.hasConnectedClients`), which is how it avoids
-  reopening or stealing focus from an open tab. Default on; `autoOpenDashboard=false` disables it.
+  via `GOVERSBX_*`), `AdminTokenFilter`, `BrowserOpener`, `AdminEventStream` (the one SSE stream
+  `/api/events` for every context: `created`/`decided` for network requests,
+  `credential-created`/`credential-decided`/`credential-changed` for credentials) and
+  `DashboardAutoOpener`. The auto-opener opens the dashboard on a network or credential request only
+  when no dashboard is connected - "connected" = the admin event stream has a live SSE client
+  (`AdminEventStream.hasConnectedClients`), which is how it avoids reopening or stealing focus from
+  an open tab. Default on; `autoOpenDashboard=false` disables it.
 - `SbxCliPolicyAdapter` and `SbxCliCustomSecretAdapter` both default to `GOVERSBX_SBX_DRY_RUN=true`
   (log the command they'd run instead of executing it). Don't flip this default - real sandboxes
   get their network policy and identity secret changed by these calls.
@@ -198,8 +231,8 @@ without a restart** (checked directly against `docker/sbx-releases`' GitHub rele
 **The substituted `<v>` is a per-sandbox secret token, NOT the sandbox name** (F1 in
 `docs/threat-model.md`; the earlier name-as-value design was forgeable). The daemon mints a random
 `gvsbx-<base64url>` token per sandbox, registers it as `--value`, and keeps a private token &rarr;
-name map; `SandboxIdentityApi.resolveSandboxName(headerValue)` maps an incoming token back to its
-name. Do **not** change this back to the name "because unforgeability not secrecy": names are
+incarnation map; `SandboxIdentityApi.resolveSandbox(headerValue)` maps an incoming token back to its
+`SandboxRef(name, id)` (the `sbx ls` id; null when unknown). Do **not** change this back to the name "because unforgeability not secrecy": names are
 public, so a name-as-value lets a rogue agent set the header to any name by hand and be believed -
 the whole point is that the value is a secret a sandbox cannot know. A sandbox only ever holds the
 placeholder; the proxy substitutes it to that sandbox's own token.
@@ -212,7 +245,7 @@ placeholder; the proxy substitutes it to that sandbox's own token.
   the daemon-side substitution rule can start applying at any later point, live. For pi, the
   literal must additionally never contain `${` or start with `!` - pi interpolates env vars and
   runs commands in MCP header values.
-- A header value that **doesn't resolve to a token** (`SandboxIdentityApi.resolveSandboxName(...)`
+- A header value that **doesn't resolve to a token** (`SandboxIdentityApi.resolveSandbox(...)`
   returns empty) is the signal that a sandbox isn't usable yet: the raw placeholder (not registered),
   a stale token (daemon restarted - the token in sbx outlives the in-memory map), or a forged value.
   `RequestNetworkAccessTool` checks this before doing anything else; if empty, it calls
@@ -220,7 +253,8 @@ placeholder; the proxy substitutes it to that sandbox's own token.
   daemon doesn't already know about - not just the one that triggered it) and tells the agent
   to retry, without creating a `NetworkAccessRequest`.
 - **Registrations are durable** (`SandboxRegistrationStore` port, `FileSandboxRegistrationStore`
-  adapter): the registered incarnations (`name@id`) and the token -> name map are saved to
+  adapter): the registered incarnations (`name@id`), the token -> name map and the token -> id map
+  (`tokenIds`, additive: older files load with unknown ids) are saved to
   `~/.local/state/goversbx/sandbox-registrations.json` (`GOVERSBX_STATE_DIR`, owner-only, atomic
   rename) after every successful registration and loaded at startup, so a restarted daemon resolves a
   registered sandbox's token on its very first call. Losing registrations on restart is **not
@@ -235,13 +269,15 @@ placeholder; the proxy substitutes it to that sandbox's own token.
 - `GOVERSBX_SBX_LS_FORMAT_ARGS` (default `--format json`) exists because `sbx ls`'s JSON flag
   spelling changed across `sbx` versions (`--json` before v0.48.0) - don't hardcode one spelling if
   you touch `SbxCliSandboxListAdapter`.
-- `SandboxSummary` (the `sbx ls` JSON row DTO) only declares `name`/`status` and ignores the rest
+- `SandboxSummary` (the `sbx ls` JSON row DTO) only declares `name`/`id`/`status` and ignores the rest
   via `@JsonIgnoreProperties(ignoreUnknown = true)` - this is deliberate, not an oversight; don't
   "complete" it with every field sbx happens to return.
 
 The admin-only `POST /api/sandboxes/{name}/register` endpoint still exists for pre-warming a
-sandbox manually, but nothing requires it anymore - don't assume it's the only path a sandbox gets
-registered through.
+sandbox manually (and `goversbx run` calls it right after `sbx env create`), but nothing requires it
+anymore - don't assume it's the only path a sandbox gets registered through. It looks the sandbox's
+id up with `sbx ls` (stopped sandboxes too, `SbxSandboxListPort.idOf`), so the token names the
+incarnation; without an id the token resolves with an unknown one.
 
 - `--host localhost`, not `host.docker.internal`: sandboxes call the daemon at
   `host.docker.internal:8787`, but the sbx proxy matches that traffic as `localhost` (verified with
@@ -371,7 +407,9 @@ Design and measurements: `docs/specs/0003-sbx-env-native/epic.md` (Evidence E1-E
 - Args `daemonHost` (default `host.docker.internal`) and `daemonPort` (default `8787`), exported as
   `GOVERSBX_DAEMON_HOST/_PORT` (`args.<name>.env` - v3 has no `environment:` block); the kit allows
   `localhost:<port>` plus `<daemonHost>:<port>` - the sbx proxy matches sandbox traffic to
-  `host.docker.internal` as `localhost`. Override with `--kit-arg goversbx.daemonPort=...`.
+  `host.docker.internal` as `localhost`. Override with `--kit-arg goversbx.daemonPort=...`. Arg
+  `gitlabUrl` (default `https://gitlab.com`, `GOVERSBX_GITLAB_URL`) names the instance for the git
+  credential helper (epic 0004 slice 2).
 - The skill is declared with `agent-skill@1` (`optional`: a workload without a skills directory,
   e.g. `shell`, would otherwise refuse the kit). The runtime links it into every skills directory
   the composition declares (`~/.claude/skills`, omp-sbx's `~/.omp/agent/skills`);
@@ -400,13 +438,27 @@ Design and measurements: `docs/specs/0003-sbx-env-native/epic.md` (Evidence E1-E
     `OMP_PROFILE`/`PI_PROFILE`, `PI_CODING_AGENT_DIR` overrides the default, `OMP_AGENT_DIR` forces
     a path; the skill goes into its `skills/`.
   - pi and omp merges run with `node`, else `bun` (omp is a Bun app); with neither they are skipped.
+  - **Antigravity CLI (agy)** (agy on PATH or `~/.gemini` present): merges `"goversbx-network":
+    {"serverUrl", "headers", "timeoutSeconds": 150}` into `mcpServers` of the global
+    `~/.gemini/config/mcp_config.json` (`AGY_MCP_CONFIG`) with `jq` (native binary, no Node); never
+    the workspace's `.agents/mcp_config.json`. A missing, 0-byte or blank file counts as `{}` (a fresh
+    agy login leaves a 0-byte one); a non-empty invalid file is never overwritten; unchanged content
+    is not rewritten. Skill in `~/.gemini/config/skills`. Adds `mcp(goversbx-network/*)` once to
+    `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (`AGY_SETTINGS`; MCP tools run
+    in Ask mode otherwise), creating that file (mode 600) only if agy is installed. No rule block in
+    `~/.gemini/GEMINI.md` until a real host shows agy follows the sandbox's "ask for sbx policy" text
+    instead (spec 0009 M4/P3).
+  - **git** (if installed): `git config --global credential.<gitlabUrl>.helper` answering `get`
+    with `username=oauth2` + the GitLab placeholder (`store`/`erase` ignored), only when no scope
+    has a helper for exactly that URL - never overwritten, nothing else in the git config touched.
 - The endpoint is registered in the agent, NOT through the sbx MCP gateway (`sbx mcp add`): gateway
   calls start on the host and bypass the sandbox proxy, so the daemon would see the raw placeholder
   from every sandbox - no identity (measured on 0.49.1 and 0.51.0, also for `command` servers).
 - The kit does not start the daemon, and cannot: kit hooks run inside the sandbox, while the daemon
   needs the host's `sbx` CLI and is the approval authority the sandbox must not control.
 - The skill names tools without assuming a prefix: pi exposes them as
-  `mcp__goversbx-network__<tool>`, omp as `mcp__goversbx_network_<tool>`.
+  `mcp__goversbx-network__<tool>`, omp as `mcp__goversbx_network_<tool>`, agy (eager tools only;
+  lazy by default) as `mcp_goversbx-network_<tool>`.
 - Header values are interpreted by some agents: pi and omp expand `${VAR}` and run `!command`,
   omp also substitutes a value that is exactly the name of a set env var, opencode expands
   `{env:VAR}`. Keep the placeholder a plain literal that is none of these.

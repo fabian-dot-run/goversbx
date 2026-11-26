@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** The MCP endpoint as raw Streamable HTTP: protocol versions, both tools, every error path. */
+/** The MCP endpoint as raw Streamable HTTP: protocol versions, every tool's schema, every error path. */
 class McpProtocolTest {
 
     private static DaemonProcess daemon;
@@ -44,11 +44,11 @@ class McpProtocolTest {
         assertEquals("goversbx-network", mcp.initializeResult.path("serverInfo").path("name").asText());
         assertTrue(mcp.initializeResult.path("capabilities").has("tools"), mcp.initializeResult.toString());
         assertFalse(mcp.initializeResult.path("protocolVersion").asText().isBlank());
-        assertEquals(2, mcp.request("tools/list", "{}").path("result").path("tools").size());
+        assertEquals(6, mcp.request("tools/list", "{}").path("result").path("tools").size());
     }
 
     @Test
-    void toolsListDescribesBothToolsWithSchemas() {
+    void toolsListDescribesEveryToolWithSchemas() {
         JsonNode tools = daemon.mcp("proto-list").initialize().request("tools/list", "{}").path("result").path("tools");
         JsonNode request = find(tools, "request_network_access");
         assertEquals(List.of("host", "reason"), strings(request.path("inputSchema").path("required")));
@@ -57,6 +57,15 @@ class McpProtocolTest {
         assertFalse(request.path("description").asText().isBlank());
         JsonNode check = find(tools, "check_network_access_status");
         assertTrue(check.path("inputSchema").path("properties").has("requestId"), check.toString());
+
+        JsonNode credential = find(tools, "request_credential");
+        assertEquals(List.of("provider", "resource", "permissions", "reason"), strings(credential.path("inputSchema").path("required")));
+        assertEquals("array", credential.path("inputSchema").path("properties").path("permissions").path("type").asText());
+        assertEquals(168, credential.path("inputSchema").path("properties").path("expiresInHours").path("maximum").asInt());
+        assertEquals(120, credential.path("inputSchema").path("properties").path("timeoutSeconds").path("maximum").asInt());
+        assertTrue(find(tools, "check_credential_status").path("inputSchema").path("properties").has("requestId"));
+        assertTrue(find(tools, "list_credential_permissions").path("inputSchema").path("properties").has("query"));
+        assertFalse(find(tools, "list_credentials").path("description").asText().isBlank());
     }
 
     @Test

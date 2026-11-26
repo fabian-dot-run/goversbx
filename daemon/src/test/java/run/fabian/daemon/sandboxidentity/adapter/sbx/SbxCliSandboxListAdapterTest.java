@@ -2,10 +2,15 @@ package run.fabian.daemon.sandboxidentity.adapter.sbx;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import run.fabian.daemon.sandboxidentity.application.port.SbxSandboxListPort.RunningSandbox;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -61,5 +66,18 @@ class SbxCliSandboxListAdapterTest {
         assertEquals(List.of(
                 new RunningSandbox("claude-goversbx", "defaed17-e79e-4a11-bb65-5c1c527ee557"),
                 new RunningSandbox("omp-secret-manager", "4bc520bc-c650-4304-b892-3ec9e1819d9f")), sandboxes);
+    }
+
+    @Test
+    void idOfFindsStoppedSandboxesToo(@TempDir Path dir) throws Exception {
+        // A registration by name runs right after `sbx env create`, possibly before the sandbox runs.
+        Path sbx = dir.resolve("sbx");
+        Files.writeString(sbx, "#!/bin/sh\ncat <<'EOF'\n" + SAMPLE_JSON + "EOF\n");
+        Files.setPosixFilePermissions(sbx, PosixFilePermissions.fromString("rwx------"));
+        SbxCliSandboxListAdapter adapter = new SbxCliSandboxListAdapter(sbx.toString(), List.of("--format", "json"));
+
+        assertEquals(Optional.of("11111111-1111-1111-1111-111111111111"), adapter.idOf("old-stopped-sandbox"));
+        assertEquals(Optional.of("defaed17-e79e-4a11-bb65-5c1c527ee557"), adapter.idOf("claude-goversbx"));
+        assertEquals(Optional.empty(), adapter.idOf("no-such-sandbox"));
     }
 }

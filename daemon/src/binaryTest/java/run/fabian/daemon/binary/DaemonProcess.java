@@ -24,6 +24,8 @@ import static org.junit.jupiter.api.Assertions.fail;
  * One daemon process started from {@code -Dgoversbx.daemon.command} (newline-separated argv: the
  * native binary, {@code java -jar ...}, or the jar under the tracing agent), on free loopback
  * ports, wired to a {@link FakeSbx}, for real (not dry-run) unless a test overrides the env.
+ * {@code GOVERSBX_GLAB} points at a path that does not exist unless a test hands in a
+ * {@link FakeGlab}, so no test ever runs the developer's real glab.
  */
 final class DaemonProcess implements AutoCloseable {
 
@@ -53,6 +55,20 @@ final class DaemonProcess implements AutoCloseable {
         return start(sbx, Map.of());
     }
 
+    /** Wired to a fake glab and a fake GitLab instance (GOVERSBX_GITLAB_URL), env overrides last. */
+    static DaemonProcess start(FakeSbx sbx, FakeGlab glab, FakeGitLab gitlab, Map<String, String> envOverrides) {
+        Map<String, String> env = new HashMap<>();
+        env.put("GOVERSBX_GLAB", glab.binary().toString());
+        env.put("GOVERSBX_GITLAB_URL", gitlab.url());
+        env.putAll(envOverrides);
+        return start(sbx, env);
+    }
+
+    /** Whether the daemon command runs the jar on a JVM (binaryTestJar, nativeMetadata), not the native binary. */
+    static boolean runsOnJvm() {
+        return List.of(System.getProperty("goversbx.daemon.command", "").split("\n")).contains("-jar");
+    }
+
     static DaemonProcess start(FakeSbx sbx, Map<String, String> envOverrides) {
         String raw = System.getProperty("goversbx.daemon.command");
         if (raw == null || raw.isBlank()) {
@@ -75,6 +91,7 @@ final class DaemonProcess implements AutoCloseable {
             env.put("GOVERSBX_ADMIN_TOKEN", ADMIN_TOKEN);
             env.put("GOVERSBX_AUTO_OPEN_DASHBOARD", "false");            // tests opt in explicitly
             env.put("XDG_CONFIG_HOME", Files.createTempDirectory("goversbx-config").toString());
+            env.put("GOVERSBX_GLAB", "/nonexistent/goversbx-binary-test/glab");   // never the real glab
             // Fresh state dir per daemon (sandbox-registrations.json lives there), unless a test shares one
             // across two daemons on purpose to check what survives a restart.
             env.put("GOVERSBX_STATE_DIR", Files.createTempDirectory("goversbx-state").toString());

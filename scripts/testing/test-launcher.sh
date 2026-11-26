@@ -62,6 +62,9 @@ line_of() { grep -n -x -F -- "$1" "$CALLS" | head -n 1 | cut -d: -f1; }
 count_of() { grep -c -x -F -- "$1" "$CALLS"; }
 registrations_of() { count_of "curl sandboxes/$1/register"; }
 calls() { tr '\n' '|' < "$CALLS"; }
+# The launcher's calls alone: on register the daemon itself runs `sbx ls --format json --no-input`
+# (the sandbox's id, so a recreated sandbox does not inherit grants) - not part of these sequences.
+launcher_calls() { grep -v -x -F -- "ls --format json --no-input" "$CALLS" | tr '\n' '|'; }
 daemon_up() { "$REAL_CURL" -s --max-time 2 "$ADMIN/api/health" 2>/dev/null | grep -q '"ok"'; }
 port_arg() { grep -c "daemonPort: \"$GOVERSBX_SANDBOX_API_PORT\"" "$DEFAULTS"; }
 
@@ -131,8 +134,18 @@ else fail "S20 init" "plain=$plain out=$out again=$out_again rc_agent=$rc_agent 
 
 # --- with the daemon ----------------------------------------------------------------------------
 
-"$L" start >/dev/null 2>&1 || { echo "daemon did not start"; tail -20 "$GOVERSBX_STATE_DIR/daemon.log"; exit 1; }
+# Started from a project directory, like `goversbx run` does.
+(cd "$(workspace start-from-here)" && "$L" start >/dev/null 2>&1) \
+  || { echo "daemon did not start"; tail -20 "$GOVERSBX_STATE_DIR/daemon.log"; exit 1; }
 requests() { "$REAL_CURL" -s -H "Authorization: Bearer $(cat "$GOVERSBX_STATE_DIR/admin-token")" "$ADMIN/api/requests"; }
+
+# Security review (0004) finding 1: the daemon - and with it every glab/sbx it spawns - runs in the
+# state dir, never in the directory it was started from (a project a sandbox can write to).
+pid="$(cat "$GOVERSBX_STATE_DIR/daemon.pid")"
+cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"
+if [ -n "$cwd" ] && [ "$cwd" = "$(cd "$GOVERSBX_STATE_DIR" && pwd -P)" ]; then
+  pass "the daemon runs in the state dir, not in the directory it was started from"
+else fail "daemon working directory" "pid=$pid cwd=$cwd state=$GOVERSBX_STATE_DIR"; fi
 
 # S12: empty directory - scaffold, then plan -> create -> register -> run, never with a path.
 ws="$(workspace twelve)"; : > "$CALLS"
@@ -166,7 +179,7 @@ else fail "S13 existing project file" "out=$out calls=$(calls)"; fi
 # S15: --name, --force and agent arguments reach the right sbx calls.
 ws="$(workspace fifteen)"; : > "$CALLS"
 out="$(cd "$ws" && "$L" run --name n7 --force -- --resume 2>&1)"
-if [ "$(calls)" = "version|env plan --name n7|ls --format json|env create --name n7 --force|curl sandboxes/n7/register|env run --name n7 --force -- --resume|" ]; then
+if [ "$(launcher_calls)" = "version|env plan --name n7|ls --format json|env create --name n7 --force|curl sandboxes/n7/register|env run --name n7 --force -- --resume|" ]; then
   pass "S15 --name, --force and '-- ARGS' are passed to plan, create and run"
 else fail "S15 flags" "calls=$(calls) out=$out"; fi
 
@@ -264,7 +277,7 @@ else fail "S5 no candidate" "rc=$rc out=$out calls=$(calls)"; fi
 # S3: one sandbox for the directory, without the kit.
 ws="$(workspace up-one)"; plain_sandbox up1 "$ws"; : > "$CALLS"
 out="$(cd "$ws" && "$L" upgrade 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ] && [ "$(calls)" = "version|ls --format json|inspect up1 --format json|kit add up1 $KIT --kit-arg goversbx.daemonPort=$PORT|curl sandboxes/up1/register|" ] \
+if [ "$rc" -eq 0 ] && [ "$(launcher_calls)" = "version|ls --format json|inspect up1 --format json|kit add up1 $KIT --kit-arg goversbx.daemonPort=$PORT|curl sandboxes/up1/register|" ] \
    && printf '%s' "$out" | grep -q "run this in a terminal" && printf '%s' "$out" | grep -q "up1 has goversbx now"; then
   pass "S3 upgrade: ls, inspect, kit add with the daemon port, register"
 else fail "S3 upgrade" "rc=$rc out=$out calls=$(calls)"; fi
@@ -317,6 +330,13 @@ if [ "$rc" -eq 0 ] && [ -n "$a" ] && [ -n "$c" ] && [ -n "$m" ] && [ -n "$e" ] &
   pass "S7 upgrade --exec: policy allow, cp, chmod as root, register-mcp.sh, register - no kit add, and it says what it is not"
 else fail "S7 exec fallback" "rc=$rc a=$a c=$c m=$m e=$e g=$g out=$out calls=$(calls)"; fi
 
+# S7 with GOVERSBX_GITLAB_URL set: it reaches register-mcp.sh (epic 0004 slice 2).
+: > "$CALLS"
+(cd "$ws" && FAKE_SBX_EXEC_NOOP=1 GOVERSBX_GITLAB_URL=https://gitlab.example.com "$L" upgrade up3 --exec >/dev/null 2>&1); rc=$?
+if [ "$rc" -eq 0 ] && [ "$(count_of "exec -e GOVERSBX_DAEMON_HOST=host.docker.internal -e GOVERSBX_DAEMON_PORT=$PORT -e GOVERSBX_GITLAB_URL=https://gitlab.example.com up3 sh /home/agent/.local/share/goversbx/register-mcp.sh")" -eq 1 ]; then
+  pass "S7 upgrade --exec passes GOVERSBX_GITLAB_URL to register-mcp.sh when set (and not otherwise, above)"
+else fail "S7 exec gitlab url" "rc=$rc calls=$(calls)"; fi
+
 # sbx cannot tell: nothing is done.
 out="$(cd "$ws" && FAKE_SBX_INSPECT_FAIL=1 "$L" upgrade up3 2>&1)"; rc=$?
 if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "nothing done"; then
@@ -344,6 +364,149 @@ if [ ! -d /usr/share/goversbx/skills ] && [ "$rc" -eq 0 ] && grep -q "mcp add go
 elif [ -d /usr/share/goversbx/skills ]; then
   pass "S10 skipped: this machine has /usr/share/goversbx/skills (it is a goversbx sandbox itself)"
 else fail "S10 register-mcp.sh outside the kit" "rc=$rc out=$out link=$(readlink "$link" 2>&1)"; fi
+
+# Epic 0004 slice 2, S1: the git credential helper in a fake home. No system config (Apple's git
+# brings osxkeychain there), nothing from the machine's ~/.gitconfig.
+REG="$KIT/stage/usr/share/goversbx/register-mcp.sh"
+GITLAB_PH="goversbx-gitlab-token-placeholder-v1"
+if command -v git >/dev/null 2>&1; then
+  export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+  helpers() { HOME="$1" git config --global --get-all "credential.$2.helper"; } # $1 = home, $2 = url
+  fill() { printf 'url=%s\n\n' "$2" | HOME="$1" git credential fill 2>&1; }  # $1 = home, $2 = url
+  mkdir -p "$TMP/h11"
+  out="$(HOME="$TMP/h11" sh "$REG" 2>&1)"; rc=$?
+  first="$(helpers "$TMP/h11" https://gitlab.com)"
+  out2="$(HOME="$TMP/h11" sh "$REG" 2>&1)"; rc2=$?
+  answer="$(fill "$TMP/h11" https://gitlab.com/acme/shop.git)"
+  # git calls helpers with store/erase too: no output, exit 0.
+  store="$(printf 'protocol=https\nhost=gitlab.com\nusername=oauth2\npassword=x\n\n' | HOME="$TMP/h11" git credential approve 2>&1)"; rc_store=$?
+  if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && [ "$(printf '%s\n' "$first" | grep -c .)" -eq 1 ] \
+     && [ "$(helpers "$TMP/h11" https://gitlab.com)" = "$first" ] && printf '%s' "$out" | grep -q "git credential helper set for https://gitlab.com" \
+     && ! printf '%s' "$out2" | grep -q "git credential helper" \
+     && printf '%s\n' "$answer" | grep -qx "username=oauth2" && printf '%s\n' "$answer" | grep -qx "password=$GITLAB_PH" \
+     && [ "$rc_store" -eq 0 ] && [ -z "$store" ] && [ ! -e "$TMP/h11/.git-credentials" ]; then
+    pass "S1 register-mcp.sh sets exactly one git helper for https://gitlab.com, idempotent; it answers get with oauth2 + placeholder"
+  else fail "S1 git helper" "rc=$rc/$rc2 helpers=$(helpers "$TMP/h11" https://gitlab.com) out=$out out2=$out2 answer=$answer store=$store"; fi
+
+  mkdir -p "$TMP/h12"; HOME="$TMP/h12" git config --global credential.https://gitlab.com.helper store
+  out="$(HOME="$TMP/h12" sh "$REG" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(helpers "$TMP/h12" https://gitlab.com)" = "store" ]; then
+    pass "S1 an existing user helper for the URL is kept untouched"
+  else fail "S1 existing helper" "rc=$rc helpers=$(helpers "$TMP/h12" https://gitlab.com) out=$out"; fi
+
+  mkdir -p "$TMP/h13"; custom="https://gitlab.example.com:8443/gitlab"
+  out="$(HOME="$TMP/h13" GOVERSBX_GITLAB_URL="$custom" sh "$REG" 2>&1)"; rc=$?
+  answer="$(fill "$TMP/h13" "$custom/acme/shop.git")"
+  if [ "$rc" -eq 0 ] && [ "$(helpers "$TMP/h13" "$custom" | grep -c .)" -eq 1 ] && [ -z "$(helpers "$TMP/h13" https://gitlab.com)" ] \
+     && printf '%s\n' "$answer" | grep -qx "password=$GITLAB_PH"; then
+    pass "S1 GOVERSBX_GITLAB_URL is respected (port and path), gitlab.com is left alone"
+  else fail "S1 custom url" "rc=$rc out=$out answer=$answer"; fi
+
+  mkdir -p "$TMP/h14"
+  out="$(HOME="$TMP/h14" GOVERSBX_GITLAB_URL="http://gitlab.example.com" sh "$REG" 2>&1)"; rc=$?
+  if [ "$rc" -eq 1 ] && [ ! -e "$TMP/h14/.gitconfig" ] && printf '%s' "$out" | grep -q "not an https://host"; then
+    pass "S1 a GOVERSBX_GITLAB_URL that is not https://host[:port][/path] sets nothing and fails"
+  else fail "S1 invalid url" "rc=$rc out=$out"; fi
+  unset GIT_CONFIG_NOSYSTEM GIT_TERMINAL_PROMPT
+else
+  pass "S1 skipped: no git on this machine"
+fi
+
+# S2: no git - the step is skipped silently and the MCP endpoint is still registered. PATH holds
+# only what the script needs for Claude, so no git can be found.
+mkdir -p "$TMP/h15" "$TMP/bin15"
+for t in dirname sed mkdir touch mktemp cat rm ln grep; do ln -s "$(command -v "$t")" "$TMP/bin15/$t"; done
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$TMP/claude15.log" > "$TMP/bin15/claude"; chmod +x "$TMP/bin15/claude"
+out="$(HOME="$TMP/h15" PATH="$TMP/bin15" "$(command -v sh)" "$REG" 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && grep -q "mcp add goversbx-network http://host.docker.internal:8787/mcp" "$TMP/claude15.log" \
+   && ! printf '%s' "$out" | grep -qi "git" && [ ! -e "$TMP/h15/.gitconfig" ]; then
+  pass "S2 without git the helper step is skipped silently and the MCP endpoint is still registered"
+else fail "S2 no git" "rc=$rc out=$out claude=$(cat "$TMP/claude15.log" 2>&1)"; fi
+
+# Epic 0009, S1-S3: agy in a fake home. PATH holds only what the script needs (no git, no other
+# agent unless a case adds one), plus a fake `agy` where agy counts as installed.
+if command -v jq >/dev/null 2>&1 && command -v cmp >/dev/null 2>&1; then
+  AGY_PH="goversbx-sandbox-identity-placeholder-v1"
+  AGY_ENTRY="{\"serverUrl\":\"http://host.docker.internal:8787/mcp\",\"headers\":{\"X-Goversbx-Sandbox-Name\":\"$AGY_PH\"},\"timeoutSeconds\":150}"
+  AGY_RULE="mcp(goversbx-network/*)"
+  mkdir -p "$TMP/bin20" "$TMP/bin21"
+  for t in dirname sed mkdir touch mktemp cat rm ln grep jq cmp; do ln -s "$(command -v "$t")" "$TMP/bin20/$t"; done
+  cp -P "$TMP/bin20/"* "$TMP/bin21/"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP/bin21/agy"; chmod +x "$TMP/bin21/agy"   # bin21 = bin20 + agy
+  agy_reg() { HOME="$1" PATH="$2" "$(command -v sh)" "$REG" 2>&1; }  # $1 = home, $2 = PATH
+  mcp_of() { jq -c . "$1/.gemini/config/mcp_config.json" 2>&1; }      # $1 = home
+  allow_of() { jq -c . "$1/.gemini/antigravity-cli/settings.json" 2>&1; }
+
+  # S1: agy installed, nothing configured yet; a rerun changes nothing.
+  h="$TMP/h20"; mkdir -p "$h"
+  out="$(agy_reg "$h" "$TMP/bin21")"; rc=$?
+  touch "$TMP/agy-marker"
+  out2="$(agy_reg "$h" "$TMP/bin21")"; rc2=$?
+  link="$h/.gemini/config/skills/goversbx-network-access"
+  if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && printf '%s' "$out" | grep -q "registered with agy" \
+     && [ "$(mcp_of "$h")" = "{\"mcpServers\":{\"goversbx-network\":$AGY_ENTRY}}" ] \
+     && [ -L "$link" ] && [ -f "$link/SKILL.md" ] \
+     && [ "$(allow_of "$h")" = "{\"permissions\":{\"allow\":[\"$AGY_RULE\"]}}" ] \
+     && [ "$(ls -l "$h/.gemini/antigravity-cli/settings.json" | cut -c1-10)" = "-rw-------" ] \
+     && [ -z "$(find "$h/.gemini" -type f -newer "$TMP/agy-marker")" ]; then
+    pass "S1 agy: mcp_config.json gets exactly the goversbx entry, the skill is linked, the permission added (600); a rerun changes nothing"
+  else fail "S1 agy fresh" "rc=$rc/$rc2 mcp=$(mcp_of "$h") allow=$(allow_of "$h") out=$out out2=$out2"; fi
+
+  # S2: other servers are kept; no agy on PATH, ~/.gemini alone triggers the step (and S3: no
+  # settings file is created without agy).
+  h="$TMP/h21"; mkdir -p "$h/.gemini/config"
+  printf '{"mcpServers":{"other":{"serverUrl":"https://other.example/mcp"}},"keep":1}\n' > "$h/.gemini/config/mcp_config.json"
+  out="$(agy_reg "$h" "$TMP/bin20")"; rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(mcp_of "$h")" = "{\"mcpServers\":{\"other\":{\"serverUrl\":\"https://other.example/mcp\"},\"goversbx-network\":$AGY_ENTRY},\"keep\":1}" ] \
+     && [ ! -e "$h/.gemini/antigravity-cli" ]; then
+    pass "S2 agy: other servers and keys in mcp_config.json are kept; S3 without agy no settings file is created"
+  else fail "S2 agy existing" "rc=$rc mcp=$(mcp_of "$h") out=$out"; fi
+
+  # S2: the 0-byte file a fresh agy login leaves counts as {}.
+  h="$TMP/h22"; mkdir -p "$h/.gemini/config"; : > "$h/.gemini/config/mcp_config.json"
+  out="$(agy_reg "$h" "$TMP/bin20")"; rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(mcp_of "$h")" = "{\"mcpServers\":{\"goversbx-network\":$AGY_ENTRY}}" ]; then
+    pass "S2 agy: a 0-byte mcp_config.json is treated as {}"
+  else fail "S2 agy empty file" "rc=$rc mcp=$(mcp_of "$h") out=$out"; fi
+
+  # S2: invalid JSON is left alone, the agy step fails loudly, Claude is still registered.
+  h="$TMP/h23"; mkdir -p "$h/.gemini/config" "$TMP/bin23"; cp -P "$TMP/bin21/"* "$TMP/bin23/"
+  printf '#!/bin/sh\necho "$*" >> "%s"\n' "$TMP/claude23.log" > "$TMP/bin23/claude"; chmod +x "$TMP/bin23/claude"
+  printf '{"mcpServers": {broken\n' > "$h/.gemini/config/mcp_config.json"
+  out="$(agy_reg "$h" "$TMP/bin23")"; rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(cat "$h/.gemini/config/mcp_config.json")" = '{"mcpServers": {broken' ] \
+     && printf '%s' "$out" | grep -q "mcp_config.json is not valid JSON" && printf '%s' "$out" | grep -q "failed for: agy" \
+     && printf '%s' "$out" | grep -q "registered with Claude Code" && grep -q "mcp add goversbx-network" "$TMP/claude23.log"; then
+    pass "S2 agy: an invalid mcp_config.json is not overwritten, the agy step fails loudly, Claude is still registered"
+  else fail "S2 agy invalid" "rc=$rc file=$(cat "$h/.gemini/config/mcp_config.json") out=$out"; fi
+
+  # S3: existing settings - other rules and keys kept, the goversbx rule added once (two runs).
+  h="$TMP/h24"; mkdir -p "$h/.gemini/antigravity-cli"
+  printf '{"permissions":{"allow":["command(ls)"],"deny":["command(rm)"]},"theme":"dark"}\n' > "$h/.gemini/antigravity-cli/settings.json"
+  out="$(agy_reg "$h" "$TMP/bin21")"; rc=$?
+  out2="$(agy_reg "$h" "$TMP/bin21")"; rc2=$?
+  if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] \
+     && [ "$(allow_of "$h")" = "{\"permissions\":{\"allow\":[\"command(ls)\",\"$AGY_RULE\"],\"deny\":[\"command(rm)\"]},\"theme\":\"dark\"}" ]; then
+    pass "S3 agy: existing settings.json keeps its rules and keys, the goversbx rule is added once"
+  else fail "S3 agy settings" "rc=$rc/$rc2 allow=$(allow_of "$h") out=$out out2=$out2"; fi
+
+  # S3: an invalid settings.json is left alone and the agy step fails.
+  h="$TMP/h25"; mkdir -p "$h/.gemini/antigravity-cli"; printf 'nope\n' > "$h/.gemini/antigravity-cli/settings.json"
+  out="$(agy_reg "$h" "$TMP/bin21")"; rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(cat "$h/.gemini/antigravity-cli/settings.json")" = "nope" ] \
+     && printf '%s' "$out" | grep -q "settings.json is not valid JSON" && [ "$(mcp_of "$h")" = "{\"mcpServers\":{\"goversbx-network\":$AGY_ENTRY}}" ]; then
+    pass "S3 agy: an invalid settings.json is not overwritten and the agy step fails"
+  else fail "S3 agy invalid settings" "rc=$rc out=$out"; fi
+
+  # Without jq: said so, the agy step fails, nothing written.
+  h="$TMP/h26"; mkdir -p "$h/.gemini" "$TMP/bin26"; cp -P "$TMP/bin21/"* "$TMP/bin26/"; rm -f "$TMP/bin26/jq"
+  out="$(agy_reg "$h" "$TMP/bin26")"; rc=$?
+  if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "jq not found" && [ ! -e "$h/.gemini/config" ]; then
+    pass "agy without jq: the step says so, fails, and writes nothing"
+  else fail "agy no jq" "rc=$rc out=$out"; fi
+else
+  pass "agy S1-S3 skipped: no jq or cmp on this machine"
+fi
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures launcher test(s) failed; daemon log tail:"; tail -20 "$GOVERSBX_STATE_DIR/daemon.log"; exit 1

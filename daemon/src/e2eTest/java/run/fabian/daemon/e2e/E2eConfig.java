@@ -28,8 +28,12 @@ import java.util.Optional;
  * GOVERSBX_E2E_WORKSPACE             workspace for the first sandbox: a path, or `none` for a workspace-less sandbox
  *                                    (default: a fresh dir under the run dir; falls back to `none` if sbx denies the mount)
  * GOVERSBX_E2E_KEEP                  1 = keep sandboxes, secrets and the daemon's state dir at the end (debugging)
- * GOVERSBX_E2E_AGENTS                comma-separated real agents to drive (`claude`); default none - those tests are skipped
+ * GOVERSBX_E2E_AGENTS                comma-separated real agents to drive (`claude`, `agy`); default none - those tests are skipped
  * GOVERSBX_E2E_AGENT_TIMEOUT         seconds to wait for a real agent run (default 300)
+ * GOVERSBX_E2E_AGY_AGENT             agent name `sbx create` takes for the official Antigravity workload (default antigravity;
+ *                                    spec 0009 M1); AntigravityKitTest is skipped if sbx refuses it
+ * GOVERSBX_E2E_GITLAB_PROJECT        GitLab project path (e.g. group/project) for the credential test (S17); default
+ *                                    unset - skipped. Needs `glab` signed in on the host (daemon runs GOVERSBX_GLAB, default glab)
  * </pre>
  *
  * Nothing here reads {@code SANDBOX_NAME}: inside a goversbx dev sandbox that is the OUTER
@@ -57,6 +61,10 @@ final class E2eConfig {
     final boolean keep;
     final java.util.Set<String> agents;
     final Duration agentTimeout;
+    /** `sbx create` agent of the Antigravity sandbox (AntigravityKitTest). */
+    final String agyAgent;
+    /** Null = the GitLab credential test is skipped. */
+    final String gitlabProject;
 
     private E2eConfig() {
         sbxBinary = resolveSbx(env("GOVERSBX_E2E_SBX").orElse("sbx"));
@@ -77,6 +85,8 @@ final class E2eConfig {
         agents = env("GOVERSBX_E2E_AGENTS").map(v -> java.util.Set.of(v.toLowerCase(Locale.ROOT).split("\\s*,\\s*")))
                 .orElse(java.util.Set.of());
         agentTimeout = Duration.ofSeconds(env("GOVERSBX_E2E_AGENT_TIMEOUT").map(Long::parseLong).orElse(300L));
+        agyAgent = env("GOVERSBX_E2E_AGY_AGENT").orElse("antigravity");
+        gitlabProject = env("GOVERSBX_E2E_GITLAB_PROJECT").orElse(null);
         try {
             Files.createDirectories(runDir);
         } catch (IOException e) {
@@ -150,6 +160,7 @@ final class E2eConfig {
         return "sbx=" + sbxBinary + " jar=" + daemonJar + " kits=" + kitsDir + " runDir=" + runDir
                 + " prefix=" + sandboxPrefix + " daemon=" + daemonUrlFromSandbox() + " admin=127.0.0.1:" + adminPort
                 + " identityTargetHost=" + identityTargetHost + " target=" + targetHost + " deny=" + denyHost
-                + " workspace=" + (workspace == null ? "none" : workspace) + " keep=" + keep + " agents=" + agents;
+                + " workspace=" + (workspace == null ? "none" : workspace) + " keep=" + keep + " agents=" + agents
+                + " agyAgent=" + agyAgent;
     }
 }

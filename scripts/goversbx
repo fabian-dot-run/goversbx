@@ -25,6 +25,7 @@
 #       sandbox whose workspace is the current directory. --refresh re-applies the kit (after an
 #       update). --exec is for sandboxes sbx cannot add a kit to (created by sbx < 0.51, or whose
 #       original kit is gone): network rule, files and registration by hand - lost on recreate.
+#       GOVERSBX_GITLAB_URL (default https://gitlab.com) names the instance for the git helper.
 #   goversbx sbx ARGS   runs `sbx ARGS` - the way to the sbx verbs goversbx has too:
 #                       run, stop, setup, version, help   (e.g. `goversbx sbx stop my-sandbox`)
 #   goversbx <other>    runs `sbx <other> ...` unchanged (ls, policy, env, kit, exec, rm, ...)
@@ -101,6 +102,16 @@ build_if_needed() {
     || { cat "$STATE_DIR/build.log" >&2; die "daemon build failed (log: $STATE_DIR/build.log)"; }
 }
 
+# A relative path with a directory part made absolute (from the current directory); a bare name
+# (looked up on PATH) or an absolute path stays as it is.
+absolute() {
+  case "$1" in
+    /*|"") printf '%s\n' "$1" ;;
+    */*) printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd)" "$(basename "$1")" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
 start_daemon() {
   local pid
   mkdir -p "$STATE_DIR"
@@ -118,20 +129,31 @@ start_daemon() {
     port_taken "$port" && die "port $port is in use by something that isn't a healthy goversbx daemon - find it with: lsof -nP -iTCP:$port -sTCP:LISTEN"
   done
   command -v "$SBX" >/dev/null 2>&1 || die "'$SBX' not found on PATH"
+  # The daemon runs in the state dir, not in the caller's directory: that is usually a project a
+  # sandbox can write to, and the commands the daemon spawns (glab reads a repo-local config) would
+  # run there. So every path handed to it must be absolute.
+  local state_abs
+  state_abs="$(cd "$STATE_DIR" && pwd)" || die "cannot enter the state dir $STATE_DIR"
   if [ -n "$DAEMON_BIN" ]; then
-    set -- "$DAEMON_BIN"
+    set -- "$(absolute "$DAEMON_BIN")"
   else
     command -v java >/dev/null 2>&1 || die "java not found on PATH (JDK 21+ needed in a repo checkout)"
     build_if_needed
     # Run a copy: a JVM loads classes from its jar lazily, so rebuilding the jar under a running
     # daemon breaks it (NoClassDefFoundError on the next new code path, e.g. accepting a connection).
-    cp "$JAR" "$STATE_DIR/goversbx-daemon.jar"
-    set -- java -jar "$STATE_DIR/goversbx-daemon.jar"
+    cp "$JAR" "$state_abs/goversbx-daemon.jar"
+    set -- java -jar "$state_abs/goversbx-daemon.jar"
   fi
-  GOVERSBX_SBX_DRY_RUN="${GOVERSBX_SBX_DRY_RUN:-false}" \
-  GOVERSBX_SBX_BINARY="${GOVERSBX_SBX_BINARY:-$SBX}" \
-  GOVERSBX_STATE_DIR="$STATE_DIR" \
-    nohup "$@" >>"$LOG_FILE" 2>&1 </dev/null &
+  local sbx_abs
+  sbx_abs="$(absolute "${GOVERSBX_SBX_BINARY:-$SBX}")"
+  # exec keeps $! the daemon's pid; the redirections apply before the cd.
+  (
+    cd "$state_abs" || exit 1
+    GOVERSBX_SBX_DRY_RUN="${GOVERSBX_SBX_DRY_RUN:-false}" \
+    GOVERSBX_SBX_BINARY="$sbx_abs" \
+    GOVERSBX_STATE_DIR="$state_abs" \
+      exec nohup "$@"
+  ) >>"$LOG_FILE" 2>&1 </dev/null &
   pid=$!
   echo "$pid" >"$PID_FILE"
   for _ in $(seq 1 30); do
@@ -383,7 +405,9 @@ upgrade_by_exec() {
   # sbx cp keeps the host file's mode and may not make the agent the owner (seen on macOS: a 0600
   # source file ends up unreadable for the agent). In the kit the dockerfile's --chmod does this.
   "$SBX" exec -u root "$name" chmod -R a+rX "$share/goversbx" || exit $?
+  # GOVERSBX_GITLAB_URL: the instance for the git credential helper, the script's default otherwise.
   "$SBX" exec -e "GOVERSBX_DAEMON_HOST=host.docker.internal" -e "GOVERSBX_DAEMON_PORT=$SANDBOX_API_PORT" \
+    ${GOVERSBX_GITLAB_URL:+-e "GOVERSBX_GITLAB_URL=$GOVERSBX_GITLAB_URL"} \
     "$name" sh "$share/goversbx/register-mcp.sh" || exit $?
 }
 
@@ -448,7 +472,7 @@ upgrade_sandbox() {
 }
 
 usage() {
-  sed -n '2,45p' "$SELF" | sed 's/^# \{0,1\}//'
+  sed -n '2,46p' "$SELF" | sed 's/^# \{0,1\}//'
 }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift

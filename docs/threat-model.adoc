@@ -355,6 +355,39 @@ workspace). Do not run `scripts/goversbx setup` from a checkout an agent can wri
 whose other sandboxes matter; this is the same class as E18/E19 of spec 0003 (an agent widening its
 next incarnation's access) and the reason goversbx does not recommend workspace kits.
 
+== GitLab credential requests (0.7.0)
+
+Spec 0004 lets an agent ask for a GitLab token (`request_credential`); on approval the daemon mints
+a fine-grained personal access token with the user's own GitLab token and hands it to sbx as a
+secret behind a fixed placeholder.
+
+* *The agent chooses the request, never the grant.* Permissions must be in GitLab's catalog, the
+ project or group must exist and be visible to the user (`describe`), the expiry is capped
+ (default 8 h, at most 7 days), and the human can untick any permission and shorten the expiry.
+* *Identity* is the proxy-substituted sandbox name (F1): a sandbox cannot request on behalf of
+ another, and each sandbox's token sits behind its own sbx secret.
+* *The minted token never touches the sandbox*, the daemon log, argv (`sbx secret set-custom
+ --value-stdin`) or the state file (`credentials.json` holds scopes, token ids and expiry only).
+ The sandbox only sees the placeholder `goversbx-gitlab-token-placeholder-v1`.
+* *The admin credential is the user's own token* (user decision): it comes from `glab` or a
+ dashboard-configured command, per call, and is not stored by goversbx. A compromise of the daemon
+ process is a compromise of the user's GitLab account. Accepted and documented; a dedicated GitLab
+ account stays the recommendation for anyone who can afford one.
+* *Minted tokens act as the user*: pushes and API calls appear under the user's name, limited by
+ the token's permissions and the user's own access. The audit trail is the token name
+ (`goversbx-<sandbox>-<generation>`) and goversbx's own log.
+* *Look-alike resources*: resource names are verified against GitLab (`describe`) before the human
+ sees them and are displayed escaped, so a look-alike name cannot trick the approver. The `reason`
+ stays attacker-influenced, as in F4.
+* *Rotation* (one token per sandbox: mint -> save -> attach -> save -> revoke previous) bounds the
+ number of live tokens per sandbox to one, and expiry revokes it on GitLab. Every token id is saved
+ before it goes anywhere, so a failed revoke or a crash mid-approval is revoked at the next tick or
+ start; only a token whose mint answer was lost stays valid until GitLab's date expiry (never in a
+ sandbox).
+* *A credential belongs to a sandbox incarnation* (the `sbx ls` id the identity token was registered
+ for): a sandbox created again under a removed one's name does not inherit its rights - the old
+ token is revoked when the new sandbox asks, never merged or answered as held.
+
 == Notes
 
 * *Live probes left two pending requests* in the admin UI during this review

@@ -1,6 +1,11 @@
 package run.fabian.daemon.mcp;
 
+import run.fabian.daemon.credentialaccess.api.CredentialAccessApi;
+import run.fabian.daemon.mcp.tool.CheckCredentialStatusTool;
 import run.fabian.daemon.mcp.tool.CheckNetworkAccessStatusTool;
+import run.fabian.daemon.mcp.tool.ListCredentialPermissionsTool;
+import run.fabian.daemon.mcp.tool.ListCredentialsTool;
+import run.fabian.daemon.mcp.tool.RequestCredentialTool;
 import run.fabian.daemon.mcp.tool.RequestNetworkAccessTool;
 import run.fabian.daemon.networkaccess.api.NetworkAccessApi;
 import run.fabian.daemon.sandboxidentity.api.SandboxIdentityApi;
@@ -26,8 +31,8 @@ public final class McpContext {
     /**
      * Key the raw identity header value is published under in
      * {@link io.modelcontextprotocol.server.McpSyncServerExchange#transportContext()}. This is the
-     * proxy-substituted secret token, not a sandbox name - a tool resolves it to a name via
-     * {@link run.fabian.daemon.sandboxidentity.api.SandboxIdentityApi#resolveSandboxName(String)}
+     * proxy-substituted secret token, not a sandbox name - a tool resolves it to a sandbox via
+     * {@link run.fabian.daemon.sandboxidentity.api.SandboxIdentityApi#resolveSandbox(String)}
      * and must never trust it as a name directly.
      */
     public static final String SANDBOX_NAME_CONTEXT_KEY = "sandboxName";
@@ -40,7 +45,8 @@ public final class McpContext {
         this.server = server;
     }
 
-    public static McpContext build(NetworkAccessApi networkAccessApi, SandboxIdentityApi sandboxIdentityApi) {
+    public static McpContext build(NetworkAccessApi networkAccessApi, SandboxIdentityApi sandboxIdentityApi,
+            CredentialAccessApi credentialAccessApi) {
         McpJsonMapper jsonMapper = new JacksonMcpJsonMapperSupplier().get();
 
         HttpServletStreamableServerTransportProvider servlet = HttpServletStreamableServerTransportProvider.builder()
@@ -51,11 +57,15 @@ public final class McpContext {
                 .build();
 
         McpSyncServer server = McpServer.sync(servlet)
-                .serverInfo("goversbx-network", "0.6.0")
+                .serverInfo("goversbx-network", "0.7.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
                 .tools(
                         RequestNetworkAccessTool.create(networkAccessApi, sandboxIdentityApi),
-                        CheckNetworkAccessStatusTool.create(networkAccessApi))
+                        CheckNetworkAccessStatusTool.create(networkAccessApi),
+                        ListCredentialPermissionsTool.create(credentialAccessApi, sandboxIdentityApi),
+                        RequestCredentialTool.create(credentialAccessApi, sandboxIdentityApi),
+                        CheckCredentialStatusTool.create(credentialAccessApi, sandboxIdentityApi),
+                        ListCredentialsTool.create(credentialAccessApi, sandboxIdentityApi))
                 .build();
 
         return new McpContext(servlet, server);

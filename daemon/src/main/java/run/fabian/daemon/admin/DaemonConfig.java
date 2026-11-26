@@ -116,6 +116,31 @@ public final class DaemonConfig {
         return stateDir().resolve("sandbox-registrations.json");
     }
 
+    /** Where sandbox credentials (token ids, scope, expiry - never token values) are kept across restarts. */
+    public static Path credentialsFile() {
+        return stateDir().resolve("credentials.json");
+    }
+
+    /** Written only by the dashboard's one-time GitLab setup (URL + token command); absent by default. */
+    public static Path gitLabSettingsFile() {
+        return configFile().resolveSibling("gitlab.properties");
+    }
+
+    /**
+     * The state dir as an absolute path, created when missing. Commands the daemon spawns (glab, the
+     * token command, sbx) run here: never in a directory a sandbox can write to, such as the project
+     * the daemon was started from (glab reads a repo-local config there).
+     */
+    public static Path workingDirectory() {
+        Path dir = stateDir().toAbsolutePath();
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot create the state dir " + dir, e);
+        }
+        return dir;
+    }
+
     private static Path stateDir() {
         String stateDir = env("GOVERSBX_STATE_DIR");
         if (stateDir != null) {

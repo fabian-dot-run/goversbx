@@ -101,6 +101,16 @@ public final class NetworkAccessService implements NetworkAccessApi {
         return decided(request);
     }
 
+    @Override
+    public NetworkAccessRequestView allowHost(String sandbox, String host, String reason) {
+        requireAcceptable(host);
+        SbxPolicyPort.Result result = sbxPolicyPort.allowNetwork(sandbox, host);
+        NetworkAccessRequest request = NetworkAccessRequest.preApproved(
+                UUID.randomUUID(), sandbox, host, reason, "goversbx", result.applied(), result.output());
+        repository.add(request);
+        return decided(request);
+    }
+
     public NetworkAccessRequestView deny(UUID requestId, String decidedBy) {
         NetworkAccessRequest request = requireRequest(requestId);
         request.deny(decidedBy);

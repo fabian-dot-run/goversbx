@@ -32,6 +32,17 @@ public final class NetworkAccessRequest {
         this.status = RequestStatus.PENDING;
     }
 
+    /**
+     * A grant the daemon itself made (no human decision pending): created and approved in one step
+     * through the same {@link #approve} transition, so it lands in the decided history like any other.
+     */
+    public static NetworkAccessRequest preApproved(UUID id, String sandboxName, String host, String reason,
+            String decidedBy, boolean sbxApplied, String sbxOutput) {
+        NetworkAccessRequest request = new NetworkAccessRequest(id, sandboxName, host, reason, Instant.now());
+        request.approve(decidedBy, sbxApplied, sbxOutput);
+        return request;
+    }
+
     public synchronized void approve(String decidedBy, boolean sbxApplied, String sbxOutput) {
         requirePending();
         this.status = RequestStatus.APPROVED;

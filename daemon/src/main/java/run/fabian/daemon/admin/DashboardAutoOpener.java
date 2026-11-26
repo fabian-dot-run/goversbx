@@ -1,5 +1,8 @@
 package run.fabian.daemon.admin;
 
+import run.fabian.daemon.credentialaccess.api.CredentialAccessListener;
+import run.fabian.daemon.credentialaccess.api.CredentialRequestView;
+import run.fabian.daemon.credentialaccess.api.CredentialView;
 import run.fabian.daemon.networkaccess.api.NetworkAccessListener;
 import run.fabian.daemon.networkaccess.api.NetworkAccessRequestView;
 
@@ -7,17 +10,17 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
- * Opens the admin dashboard in the browser when a request arrives and no dashboard is currently
- * connected to the daemon, so the operator sees the request without having kept a tab open - and
- * <em>only</em> then, so an already-open dashboard is never reopened and never has its focus stolen
- * (which would defeat the point of notifications).
+ * Opens the admin dashboard in the browser when a request (network or credential) arrives and no
+ * dashboard is currently connected to the daemon, so the operator sees the request without having
+ * kept a tab open - and <em>only</em> then, so an already-open dashboard is never reopened and never
+ * has its focus stolen (which would defeat the point of notifications).
  *
  * <p>"Is a dashboard open?" is answered by the daemon itself, not by any browser API: an open
  * dashboard holds a live SSE connection to {@code /api/events}, so {@code dashboardConnected} (backed
  * by the admin event stream's live-client count) is the reliable signal. A short cooldown absorbs a
  * burst of requests in the window between opening the tab and it connecting.
  */
-public final class DashboardAutoOpener implements NetworkAccessListener {
+public final class DashboardAutoOpener implements NetworkAccessListener, CredentialAccessListener {
 
     private final String dashboardUrl;
     private final BrowserOpener opener;
@@ -38,6 +41,30 @@ public final class DashboardAutoOpener implements NetworkAccessListener {
 
     @Override
     public void requestCreated(NetworkAccessRequestView request) {
+        openUnlessConnected();
+    }
+
+    @Override
+    public void requestDecided(NetworkAccessRequestView request) {
+        // nothing to do
+    }
+
+    @Override
+    public void requestCreated(CredentialRequestView request) {
+        openUnlessConnected();
+    }
+
+    @Override
+    public void requestDecided(CredentialRequestView request) {
+        // nothing to do
+    }
+
+    @Override
+    public void credentialChanged(CredentialView credential) {
+        // nothing to do
+    }
+
+    private void openUnlessConnected() {
         if (dashboardConnected.getAsBoolean()) {
             return;   // a dashboard is already open and listening - don't reopen or steal focus
         }
@@ -50,10 +77,5 @@ public final class DashboardAutoOpener implements NetworkAccessListener {
             return;   // another request won the race
         }
         opener.open(dashboardUrl);
-    }
-
-    @Override
-    public void requestDecided(NetworkAccessRequestView request) {
-        // nothing to do
     }
 }

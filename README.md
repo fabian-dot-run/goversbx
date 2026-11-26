@@ -17,7 +17,7 @@ revisions that moved the MCP server into the daemon and added verified sandbox i
 | Module        | Runs where              | Purpose                                                             |
 |---------------|--------------------------|-----------------------------------------------------------------------|
 | `daemon`      | host, outside sandboxes | Everything: the approval workflow, the MCP endpoint, and sandbox-identity registration, as three bounded contexts (see below) |
-| `sandbox-kit` | inside each sandbox, via sbx | one sbx v3 mixin kit for every agent (Claude Code, opencode, pi, oh-my-pi): registers the daemon's MCP endpoint, allows the sandbox to reach it, and brings the skill |
+| `sandbox-kit` | inside each sandbox, via sbx | one sbx v3 mixin kit for every agent (Claude Code, opencode, pi, oh-my-pi, Antigravity CLI `agy`): registers the daemon's MCP endpoint, allows the sandbox to reach it, and brings the skill |
 
 ### Inside `daemon`: bounded contexts, hexagonal layering
 
@@ -291,7 +291,7 @@ nothing is pulled). What it brings into the sandbox:
 |------|-----|
 | Network rule to reach the daemon | `network-policy@1`: `localhost:<daemonPort>` and `<daemonHost>:<daemonPort>` |
 | The `goversbx-network-access` skill | `agent-skill@1`: linked into the agent's skills directory by sbx (`~/.claude/skills/`, ...) |
-| MCP registration | install + startup hook `/usr/share/goversbx/register-mcp.sh`, for every agent it finds: Claude Code (`claude mcp add`), opencode (`~/.config/opencode/opencode.json`), pi (`~/.pi/agent/mcp.json`), oh-my-pi (`<agentDir>/mcp.json`) |
+| MCP registration | install + startup hook `/usr/share/goversbx/register-mcp.sh`, for every agent it finds: Claude Code (`claude mcp add`), opencode (`~/.config/opencode/opencode.json`), pi (`~/.pi/agent/mcp.json`), oh-my-pi (`<agentDir>/mcp.json`), Antigravity CLI `agy` (`~/.gemini/config/mcp_config.json`, plus `mcp(goversbx-network/*)` in `~/.gemini/antigravity-cli/settings.json`) |
 | "Use goversbx for blocked hosts" | agent context, plus an always-loaded rule in `~/.claude/CLAUDE.md` for Claude |
 
 Two kit args, `daemonHost` (default `host.docker.internal`) and `daemonPort` (default `8787`), e.g.
@@ -349,6 +349,43 @@ Two things the launcher otherwise handles for you:
 
 Everything else — the network rule to reach the daemon and the MCP registration — the kit brings
 itself.
+
+## Credential requests (GitLab)
+
+When an agent needs GitLab access (a `401`/`403` from the API, a private repo to clone), it does not
+ask you to paste a token. It looks up the narrowest fine-grained permissions with
+`list_credential_permissions` and calls `request_credential` for one project or group with a reason.
+The dashboard shows the request in its credentials section - sandbox, the verified project or
+group, the permissions, the requested expiry - and you can untick permissions and shorten the
+expiry before approving.
+
+On approval goversbx mints a fine-grained personal access token on GitLab and hands it to sbx as a
+secret behind the placeholder `goversbx-gitlab-token-placeholder-v1`. The agent only ever sees the
+placeholder; sbx's proxy swaps in the real token on the way out:
+
+- API: `PRIVATE-TOKEN: <placeholder>` or `Authorization: Bearer <placeholder>`, at the API URL the
+  tool answers name.
+- git over HTTPS: plain `https://gitlab.com/group/project.git` URLs just work - the kit sets a git
+  credential helper in the sandbox that answers username `oauth2` and the placeholder (only if git is
+  installed and no helper for that URL exists yet; the user's own git config is left alone).
+  For another instance set the kit arg `gitlabUrl` (`--kit-arg goversbx.gitlabUrl=https://gitlab.example.com`,
+  or `gitlabUrl:` under the kit's `args:` in `~/.sbxenv.yaml`; `goversbx upgrade --exec` takes
+  `GOVERSBX_GITLAB_URL`).
+
+Each sandbox has one token. A further approval mints a new token for everything the sandbox holds,
+swaps it in under the same placeholder and revokes the old one. Tokens expire (default 8 h, at most
+7 days) and are revoked when they do; `list_credentials` shows what a sandbox holds.
+
+Setup: goversbx uses your `glab` login (`glab auth login`) - the instance `glab` uses by default
+(`GOVERSBX_GLAB` names the binary, `GOVERSBX_GITLAB_URL` overrides the instance). Without `glab`,
+the dashboard offers a one-time GitLab setup: the instance URL and a command that prints a token
+(for example `op read op://...`), kept in `~/.config/goversbx/gitlab.properties`. Credential
+requests need real mode (`GOVERSBX_SBX_DRY_RUN=false`); grants are kept in
+`~/.local/state/goversbx/credentials.json` (no token values).
+
+Limits: GitLab only, one instance (gitlab.com by default). Tokens act **as you** - pushes and API
+calls show up under your name, bounded by the token's permissions and your own access, and the
+daemon holds your GitLab token (see `docs/threat-model.adoc`).
 
 ## Status
 

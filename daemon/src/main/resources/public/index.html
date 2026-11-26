@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>goversbx — network access requests</title>
+  <title>goversbx — access requests</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <h1>goversbx</h1>
-  <p class="subtitle">Pending and decided network-access requests from sandboxes
+  <p class="subtitle">Pending and decided network-access and credential requests from sandboxes
     <span id="live-state" class="live live-off">connecting...</span></p>
 
   <p id="auth-warning" class="auth-warning" hidden>
@@ -20,8 +20,10 @@
     <button id="notify-button" type="button" hidden>Enable notifications</button>
   </p>
 
+  <h2>Network requests</h2>
+
   <section>
-    <h2>Pending</h2>
+    <h3>Pending</h3>
     <table id="pending-table">
       <thead>
         <tr><th>Sandbox</th><th>Host</th><th>Reason</th><th>Requested</th><th>Decision</th></tr>
@@ -32,7 +34,7 @@
   </section>
 
   <section>
-    <h2>Decided</h2>
+    <h3>Decided</h3>
     <table id="decided-table">
       <thead>
         <tr><th>Sandbox</th><th>Host</th><th>Reason</th><th>Status</th><th>Decided</th><th>sbx result</th></tr>
@@ -40,6 +42,62 @@
       <tbody></tbody>
     </table>
     <p id="decided-empty" class="empty" hidden>No decided requests yet.</p>
+  </section>
+
+  <h2>Credential requests</h2>
+
+  <section id="gitlab-setup" class="setup" hidden>
+    <h3>Set up GitLab credentials (once)</h3>
+    <p>goversbx mints short-lived GitLab tokens with your own GitLab login, but cannot use it right now:
+      <strong id="gitlab-setup-problem"></strong></p>
+    <p>Tell it which GitLab to use and a command that prints your token. The command runs on this machine
+      when needed; its output is never stored or shown.</p>
+    <form id="gitlab-setup-form">
+      <label>GitLab URL
+        <input id="gitlab-setup-url" type="url" required value="https://gitlab.com">
+      </label>
+      <label>Token command
+        <input id="gitlab-setup-command" type="text" required
+               placeholder="glab config get token --host gitlab.com">
+      </label>
+      <p class="hint">Examples: <code>glab config get token --host gitlab.com</code>,
+        <code>op read op://Private/GitLab/token</code></p>
+      <button type="submit" class="approve">Check</button>
+      <span id="gitlab-setup-result"></span>
+    </form>
+  </section>
+
+  <section>
+    <h3>Pending</h3>
+    <table id="credential-pending-table">
+      <thead>
+        <tr><th>Sandbox</th><th>Resource</th><th>Reason</th><th>Resulting token</th><th>Expires</th><th>Decision</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    <p id="credential-pending-empty" class="empty" hidden>No pending credential requests.</p>
+  </section>
+
+  <section>
+    <h3>Decided</h3>
+    <table id="credential-decided-table">
+      <thead>
+        <tr><th>Sandbox</th><th>Resource</th><th>Reason</th><th>Status</th><th>Granted</th><th>Decided</th><th>Token</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    <p id="credential-decided-empty" class="empty" hidden>No decided credential requests yet.</p>
+  </section>
+
+  <section>
+    <h3>Active credentials</h3>
+    <table id="credentials-table">
+      <thead>
+        <tr><th>Sandbox</th><th>Provider</th><th>Scope</th><th>Expires</th><th>Token id</th><th>Generation</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    <p id="credentials-empty" class="empty" hidden>No sandbox holds a credential.</p>
   </section>
 
   <script src="/app.js"></script>

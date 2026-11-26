@@ -4,6 +4,7 @@ import run.fabian.daemon.mcp.McpContext;
 import run.fabian.daemon.networkaccess.api.NetworkAccessApi;
 import run.fabian.daemon.networkaccess.api.NetworkAccessRequestView;
 import run.fabian.daemon.sandboxidentity.api.SandboxIdentityApi;
+import run.fabian.daemon.sandboxidentity.api.SandboxRef;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.spec.McpSchema;
 
@@ -31,8 +32,9 @@ public final class RequestNetworkAccessTool {
         timeoutProperty.put("type", "integer");
         timeoutProperty.put("minimum", 1);
         timeoutProperty.put("maximum", 120);
-        timeoutProperty.put("default", 45);
-        timeoutProperty.put("description", "How long to wait for a human decision before returning 'pending'");
+        timeoutProperty.put("default", 25);
+        timeoutProperty.put("description", "How long to wait for a human decision before returning 'pending'. "
+                + "Keep it below your MCP client's own request timeout (some clients give up after 30 s)");
 
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("host", hostProperty);
@@ -67,7 +69,7 @@ public final class RequestNetworkAccessTool {
         Map<String, Object> args = request.arguments();
         String host = stringArg(args, "host");
         String reason = stringArg(args, "reason");
-        int timeoutSeconds = clamp(intArg(args, "timeoutSeconds", 45), 1, 120);
+        int timeoutSeconds = clamp(intArg(args, "timeoutSeconds", 25), 1, 120);
 
         if (host == null || host.isBlank() || reason == null || reason.isBlank()) {
             return McpSchema.CallToolResult.builder()
@@ -90,7 +92,7 @@ public final class RequestNetworkAccessTool {
         // Identity is whatever sandbox this token was minted for - never the raw header value, which a
         // rogue agent could set to anything. An unresolvable value (placeholder, stale token after a
         // daemon restart, or a forged value) triggers registration and a retry; no request is created.
-        Optional<String> resolvedSandbox = sandboxIdentityApi.resolveSandboxName(identityHeader);
+        Optional<String> resolvedSandbox = sandboxIdentityApi.resolveSandbox(identityHeader).map(SandboxRef::name);
         if (resolvedSandbox.isEmpty()) {
             sandboxIdentityApi.registerAnyUnregisteredSandboxes();
             return McpSchema.CallToolResult.builder()

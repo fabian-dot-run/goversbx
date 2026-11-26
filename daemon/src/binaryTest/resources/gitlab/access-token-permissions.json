@@ -1,0 +1,1111 @@
+{
+ "data": {
+  "accessTokenPermissions": [
+   {
+    "name": "read_group",
+    "action": "read",
+    "resource": "group",
+    "resourceName": "Group",
+    "resourceDescription": "Grants the ability to archive, create, delete, read, share, transfer, and update groups.",
+    "category": "groups",
+    "categoryName": "Groups",
+    "description": "Grants the ability to read a group",
+    "boundaries": [
+     "GROUP",
+     "USER"
+    ]
+   },
+   {
+    "name": "read_event",
+    "action": "read",
+    "resource": "event",
+    "resourceName": "Event",
+    "resourceDescription": "Grants the ability to read events.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to read events",
+    "boundaries": [
+     "GROUP",
+     "PROJECT",
+     "USER"
+    ]
+   },
+   {
+    "name": "render_markdown",
+    "action": "render",
+    "resource": "markdown",
+    "resourceName": "Markdown",
+    "resourceDescription": "Grants the ability to render markdowns.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to render markdown",
+    "boundaries": [
+     "PROJECT",
+     "USER"
+    ]
+   },
+   {
+    "name": "create_markdown_upload",
+    "action": "create",
+    "resource": "markdown_upload",
+    "resourceName": "Markdown Upload",
+    "resourceDescription": "Grants the ability to create, delete, and read Markdown uploads.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to create markdown uploads",
+    "boundaries": [
+     "PROJECT",
+     "GROUP"
+    ]
+   },
+   {
+    "name": "delete_markdown_upload",
+    "action": "delete",
+    "resource": "markdown_upload",
+    "resourceName": "Markdown Upload",
+    "resourceDescription": "Grants the ability to create, delete, and read Markdown uploads.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to delete markdown uploads",
+    "boundaries": [
+     "PROJECT",
+     "GROUP"
+    ]
+   },
+   {
+    "name": "read_markdown_upload",
+    "action": "read",
+    "resource": "markdown_upload",
+    "resourceName": "Markdown Upload",
+    "resourceDescription": "Grants the ability to create, delete, and read Markdown uploads.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to read markdown uploads",
+    "boundaries": [
+     "PROJECT",
+     "GROUP"
+    ]
+   },
+   {
+    "name": "delete_page",
+    "action": "delete",
+    "resource": "page",
+    "resourceName": "Page",
+    "resourceDescription": "Grants the ability to delete, read, and update pages.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to delete pages",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_page",
+    "action": "read",
+    "resource": "page",
+    "resourceName": "Page",
+    "resourceDescription": "Grants the ability to delete, read, and update pages.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to read pages",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_page",
+    "action": "update",
+    "resource": "page",
+    "resourceName": "Page",
+    "resourceDescription": "Grants the ability to delete, read, and update pages.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to update pages",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_pages_domain",
+    "action": "create",
+    "resource": "pages_domain",
+    "resourceName": "Pages Domain",
+    "resourceDescription": "Grants the ability to create, delete, read, update, and verify pages domains.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to create pages domains",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_pages_domain",
+    "action": "delete",
+    "resource": "pages_domain",
+    "resourceName": "Pages Domain",
+    "resourceDescription": "Grants the ability to create, delete, read, update, and verify pages domains.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to delete pages domains",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_pages_domain",
+    "action": "read",
+    "resource": "pages_domain",
+    "resourceName": "Pages Domain",
+    "resourceDescription": "Grants the ability to create, delete, read, update, and verify pages domains.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to read pages domains",
+    "boundaries": [
+     "PROJECT",
+     "INSTANCE"
+    ]
+   },
+   {
+    "name": "update_pages_domain",
+    "action": "update",
+    "resource": "pages_domain",
+    "resourceName": "Pages Domain",
+    "resourceDescription": "Grants the ability to create, delete, read, update, and verify pages domains.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to update pages domains",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "verify_pages_domain",
+    "action": "verify",
+    "resource": "pages_domain",
+    "resourceName": "Pages Domain",
+    "resourceDescription": "Grants the ability to create, delete, read, update, and verify pages domains.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to verify pages domains",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "archive_project",
+    "action": "archive",
+    "resource": "project",
+    "resourceName": "Project",
+    "resourceDescription": "Grants the ability to archive, create, delete, fork, read, share, transfer, and update projects.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to archive projects",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_project",
+    "action": "create",
+    "resource": "project",
+    "resourceName": "Project",
+    "resourceDescription": "Grants the ability to archive, create, delete, fork, read, share, transfer, and update projects.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to create projects",
+    "boundaries": [
+     "USER"
+    ]
+   },
+   {
+    "name": "delete_project",
+    "action": "delete",
+    "resource": "project",
+    "resourceName": "Project",
+    "resourceDescription": "Grants the ability to archive, create, delete, fork, read, share, transfer, and update projects.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to delete or mark projects for deletion",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "fork_project",
+    "action": "fork",
+    "resource": "project",
+    "resourceName": "Project",
+    "resourceDescription": "Grants the ability to archive, create, delete, fork, read, share, transfer, and update projects.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to fork projects",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_project",
+    "action": "read",
+    "resource": "project",
+    "resourceName": "Project",
+    "resourceDescription": "Grants the ability to archive, create, delete, fork, read, share, transfer, and update projects.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to read projects",
+    "boundaries": [
+     "GROUP",
+     "PROJECT",
+     "USER"
+    ]
+   },
+   {
+    "name": "share_project",
+    "action": "share",
+    "resource": "project",
+    "resourceName": "Project",
+    "resourceDescription": "Grants the ability to archive, create, delete, fork, read, share, transfer, and update projects.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to share projects with groups and manage group links",
+    "boundaries": [
+     "PROJECT",
+     "GROUP"
+    ]
+   },
+   {
+    "name": "transfer_project",
+    "action": "transfer",
+    "resource": "project",
+    "resourceName": "Project",
+    "resourceDescription": "Grants the ability to archive, create, delete, fork, read, share, transfer, and update projects.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to transfer projects to a new namespace",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_project",
+    "action": "update",
+    "resource": "project",
+    "resourceName": "Project",
+    "resourceDescription": "Grants the ability to archive, create, delete, fork, read, share, transfer, and update projects.",
+    "category": "projects",
+    "categoryName": "Projects",
+    "description": "Grants the ability to update project settings and attributes",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_approval_configuration",
+    "action": "read",
+    "resource": "approval_configuration",
+    "resourceName": "Approval Configuration",
+    "resourceDescription": "Grants the ability to read and update approval settings.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read approval settings",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_approval_configuration",
+    "action": "update",
+    "resource": "approval_configuration",
+    "resourceName": "Approval Configuration",
+    "resourceDescription": "Grants the ability to read and update approval settings.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update approval settings",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_approval_rule",
+    "action": "create",
+    "resource": "approval_rule",
+    "resourceName": "Approval Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update approval rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create approval rules",
+    "boundaries": [
+     "GROUP",
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_approval_rule",
+    "action": "delete",
+    "resource": "approval_rule",
+    "resourceName": "Approval Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update approval rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete approval rules",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_approval_rule",
+    "action": "read",
+    "resource": "approval_rule",
+    "resourceName": "Approval Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update approval rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read approval rules",
+    "boundaries": [
+     "GROUP",
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_approval_rule",
+    "action": "update",
+    "resource": "approval_rule",
+    "resourceName": "Approval Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update approval rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update approval rules",
+    "boundaries": [
+     "GROUP",
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_approval_setting",
+    "action": "read",
+    "resource": "approval_setting",
+    "resourceName": "Approval Setting",
+    "resourceDescription": "Grants the ability to read and update merge request approval settings.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read merge request approval settings",
+    "boundaries": [
+     "GROUP",
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_approval_setting",
+    "action": "update",
+    "resource": "approval_setting",
+    "resourceName": "Approval Setting",
+    "resourceDescription": "Grants the ability to read and update merge request approval settings.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update merge request approval settings",
+    "boundaries": [
+     "GROUP",
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_branch",
+    "action": "create",
+    "resource": "branch",
+    "resourceName": "Branch",
+    "resourceDescription": "Grants the ability to create, delete, protect, and read branches.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create a branch",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_branch",
+    "action": "delete",
+    "resource": "branch",
+    "resourceName": "Branch",
+    "resourceDescription": "Grants the ability to create, delete, protect, and read branches.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete a branch",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "protect_branch",
+    "action": "protect",
+    "resource": "branch",
+    "resourceName": "Branch",
+    "resourceDescription": "Grants the ability to create, delete, protect, and read branches.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to protect branches",
+    "boundaries": [
+     "PROJECT",
+     "GROUP"
+    ]
+   },
+   {
+    "name": "read_branch",
+    "action": "read",
+    "resource": "branch",
+    "resourceName": "Branch",
+    "resourceDescription": "Grants the ability to create, delete, protect, and read branches.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read a branch",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_branch_rule",
+    "action": "create",
+    "resource": "branch_rule",
+    "resourceName": "Branch Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update branch rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create a branch rule",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_branch_rule",
+    "action": "delete",
+    "resource": "branch_rule",
+    "resourceName": "Branch Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update branch rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete a branch rule",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_branch_rule",
+    "action": "read",
+    "resource": "branch_rule",
+    "resourceName": "Branch Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update branch rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read a branch rule",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_branch_rule",
+    "action": "update",
+    "resource": "branch_rule",
+    "resourceName": "Branch Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update branch rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update a branch rule",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "download_code",
+    "action": "download",
+    "resource": "code",
+    "resourceName": "Code",
+    "resourceDescription": "Grants the ability to download, push, and read code via Git.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to pull/clone code from a repository via Git",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "push_code",
+    "action": "push",
+    "resource": "code",
+    "resourceName": "Code",
+    "resourceDescription": "Grants the ability to download, push, and read code via Git.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to push code to a repository via Git",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_code",
+    "action": "read",
+    "resource": "code",
+    "resourceName": "Code",
+    "resourceDescription": "Grants the ability to download, push, and read code via Git.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read code from a repository",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_commit",
+    "action": "create",
+    "resource": "commit",
+    "resourceName": "Commit",
+    "resourceDescription": "Grants the ability to create, delete, read, and update commits.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create commits",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_commit",
+    "action": "delete",
+    "resource": "commit",
+    "resourceName": "Commit",
+    "resourceDescription": "Grants the ability to create, delete, read, and update commits.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete commits",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_commit",
+    "action": "read",
+    "resource": "commit",
+    "resourceName": "Commit",
+    "resourceDescription": "Grants the ability to create, delete, read, and update commits.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read commits and related information",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_commit",
+    "action": "update",
+    "resource": "commit",
+    "resourceName": "Commit",
+    "resourceDescription": "Grants the ability to create, delete, read, and update commits.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update commits",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "approve_merge_request",
+    "action": "approve",
+    "resource": "merge_request",
+    "resourceName": "Merge Request",
+    "resourceDescription": "Grants the ability to approve, create, delete, merge, read, subscribe, and update merge requests.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to approve merge requests",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_merge_request",
+    "action": "create",
+    "resource": "merge_request",
+    "resourceName": "Merge Request",
+    "resourceDescription": "Grants the ability to approve, create, delete, merge, read, subscribe, and update merge requests.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create merge requests",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_merge_request",
+    "action": "delete",
+    "resource": "merge_request",
+    "resourceName": "Merge Request",
+    "resourceDescription": "Grants the ability to approve, create, delete, merge, read, subscribe, and update merge requests.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete merge requests",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "merge_merge_request",
+    "action": "merge",
+    "resource": "merge_request",
+    "resourceName": "Merge Request",
+    "resourceDescription": "Grants the ability to approve, create, delete, merge, read, subscribe, and update merge requests.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to merge merge requests",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_merge_request",
+    "action": "read",
+    "resource": "merge_request",
+    "resourceName": "Merge Request",
+    "resourceDescription": "Grants the ability to approve, create, delete, merge, read, subscribe, and update merge requests.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read merge requests",
+    "boundaries": [
+     "GROUP",
+     "PROJECT",
+     "USER"
+    ]
+   },
+   {
+    "name": "subscribe_merge_request",
+    "action": "subscribe",
+    "resource": "merge_request",
+    "resourceName": "Merge Request",
+    "resourceDescription": "Grants the ability to approve, create, delete, merge, read, subscribe, and update merge requests.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to subscribe to merge requests",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_merge_request",
+    "action": "update",
+    "resource": "merge_request",
+    "resourceName": "Merge Request",
+    "resourceDescription": "Grants the ability to approve, create, delete, merge, read, subscribe, and update merge requests.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update merge requests",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_merge_request_approval_rule",
+    "action": "create",
+    "resource": "merge_request_approval_rule",
+    "resourceName": "Merge Request Approval Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update merge request approval rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create merge request approval rules",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_merge_request_approval_rule",
+    "action": "delete",
+    "resource": "merge_request_approval_rule",
+    "resourceName": "Merge Request Approval Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update merge request approval rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete merge request approval rules",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_merge_request_approval_rule",
+    "action": "read",
+    "resource": "merge_request_approval_rule",
+    "resourceName": "Merge Request Approval Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update merge request approval rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read merge request approval rules",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_merge_request_approval_rule",
+    "action": "update",
+    "resource": "merge_request_approval_rule",
+    "resourceName": "Merge Request Approval Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update merge request approval rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update merge request approval rules",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_merge_request_saved_view",
+    "action": "create",
+    "resource": "merge_request_saved_view",
+    "resourceName": "Merge Request Saved View",
+    "resourceDescription": "Grants the ability to create, delete, read, and update merge request saved views.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create merge request saved views",
+    "boundaries": [
+     "USER"
+    ]
+   },
+   {
+    "name": "delete_merge_request_saved_view",
+    "action": "delete",
+    "resource": "merge_request_saved_view",
+    "resourceName": "Merge Request Saved View",
+    "resourceDescription": "Grants the ability to create, delete, read, and update merge request saved views.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete merge request saved views",
+    "boundaries": [
+     "USER"
+    ]
+   },
+   {
+    "name": "read_merge_request_saved_view",
+    "action": "read",
+    "resource": "merge_request_saved_view",
+    "resourceName": "Merge Request Saved View",
+    "resourceDescription": "Grants the ability to create, delete, read, and update merge request saved views.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read merge request saved views",
+    "boundaries": [
+     "USER"
+    ]
+   },
+   {
+    "name": "update_merge_request_saved_view",
+    "action": "update",
+    "resource": "merge_request_saved_view",
+    "resourceName": "Merge Request Saved View",
+    "resourceDescription": "Grants the ability to create, delete, read, and update merge request saved views.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update merge request saved views",
+    "boundaries": [
+     "USER"
+    ]
+   },
+   {
+    "name": "create_path_lock",
+    "action": "create",
+    "resource": "path_lock",
+    "resourceName": "Path Lock",
+    "resourceDescription": "Grants the ability to create path locks.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create path locks",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_protected_branch",
+    "action": "read",
+    "resource": "protected_branch",
+    "resourceName": "Protected Branch",
+    "resourceDescription": "Grants the ability to read and update protected branches.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read protected branches",
+    "boundaries": [
+     "PROJECT",
+     "GROUP"
+    ]
+   },
+   {
+    "name": "update_protected_branch",
+    "action": "update",
+    "resource": "protected_branch",
+    "resourceName": "Protected Branch",
+    "resourceDescription": "Grants the ability to read and update protected branches.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update protected branches",
+    "boundaries": [
+     "PROJECT",
+     "GROUP"
+    ]
+   },
+   {
+    "name": "read_protected_tag",
+    "action": "read",
+    "resource": "protected_tag",
+    "resourceName": "Protected Tag",
+    "resourceDescription": "Grants the ability to read protected tags.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read protected tags",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_push_rule",
+    "action": "create",
+    "resource": "push_rule",
+    "resourceName": "Push Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update push rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create push rules",
+    "boundaries": [
+     "GROUP",
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_push_rule",
+    "action": "delete",
+    "resource": "push_rule",
+    "resourceName": "Push Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update push rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete push rules",
+    "boundaries": [
+     "GROUP",
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_push_rule",
+    "action": "read",
+    "resource": "push_rule",
+    "resourceName": "Push Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update push rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read push rules",
+    "boundaries": [
+     "GROUP",
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_push_rule",
+    "action": "update",
+    "resource": "push_rule",
+    "resourceName": "Push Rule",
+    "resourceDescription": "Grants the ability to create, delete, read, and update push rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update push rules",
+    "boundaries": [
+     "GROUP",
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_repository",
+    "action": "create",
+    "resource": "repository",
+    "resourceName": "Repository",
+    "resourceDescription": "Grants the ability to create, delete, read, and update repositories.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create and manage repositories",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_repository",
+    "action": "delete",
+    "resource": "repository",
+    "resourceName": "Repository",
+    "resourceDescription": "Grants the ability to create, delete, read, and update repositories.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete repositories",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_repository",
+    "action": "read",
+    "resource": "repository",
+    "resourceName": "Repository",
+    "resourceDescription": "Grants the ability to create, delete, read, and update repositories.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read repositories contents and metadata",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_repository",
+    "action": "update",
+    "resource": "repository",
+    "resourceName": "Repository",
+    "resourceDescription": "Grants the ability to create, delete, read, and update repositories.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update repositories",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "rewrite_repository_history",
+    "action": "rewrite",
+    "resource": "repository_history",
+    "resourceName": "Repository History",
+    "resourceDescription": "Grants the ability to rewrite repository histories.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to rewrite repository history",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "update_repository_submodule",
+    "action": "update",
+    "resource": "repository_submodule",
+    "resourceName": "Repository Submodule",
+    "resourceDescription": "Grants the ability to update repository submodules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to update repository submodules",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_repository_tag",
+    "action": "create",
+    "resource": "repository_tag",
+    "resourceName": "Repository Tag",
+    "resourceDescription": "Grants the ability to create, delete, and read repository tags.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create Git tags in a repository",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_repository_tag",
+    "action": "delete",
+    "resource": "repository_tag",
+    "resourceName": "Repository Tag",
+    "resourceDescription": "Grants the ability to create, delete, and read repository tags.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete Git tags in a repository",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_repository_tag",
+    "action": "read",
+    "resource": "repository_tag",
+    "resourceName": "Repository Tag",
+    "resourceDescription": "Grants the ability to create, delete, and read repository tags.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read repository tags",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "apply_suggestion",
+    "action": "apply",
+    "resource": "suggestion",
+    "resourceName": "Suggestion",
+    "resourceDescription": "Grants the ability to apply suggestions.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to apply suggestions",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "protect_tag",
+    "action": "protect",
+    "resource": "tag",
+    "resourceName": "Tag",
+    "resourceDescription": "Grants the ability to protect tags.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to protect tags",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "create_target_branch_rule",
+    "action": "create",
+    "resource": "target_branch_rule",
+    "resourceName": "Target Branch Rule",
+    "resourceDescription": "Grants the ability to create, delete, and read target branch rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to create target branch rules",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "delete_target_branch_rule",
+    "action": "delete",
+    "resource": "target_branch_rule",
+    "resourceName": "Target Branch Rule",
+    "resourceDescription": "Grants the ability to create, delete, and read target branch rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to delete target branch rules",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_target_branch_rule",
+    "action": "read",
+    "resource": "target_branch_rule",
+    "resourceName": "Target Branch Rule",
+    "resourceDescription": "Grants the ability to create, delete, and read target branch rules.",
+    "category": "repository",
+    "categoryName": "Repository",
+    "description": "Grants the ability to read target branch rules",
+    "boundaries": [
+     "PROJECT"
+    ]
+   },
+   {
+    "name": "read_member",
+    "action": "read",
+    "resource": "member",
+    "resourceName": "Member",
+    "resourceDescription": "Grants the ability to create, delete, read, and update members.",
+    "category": "system_access",
+    "categoryName": "System Access",
+    "description": "Grants the ability to read members",
+    "boundaries": [
+     "GROUP",
+     "PROJECT"
+    ]
+   }
+  ]
+ }
+}

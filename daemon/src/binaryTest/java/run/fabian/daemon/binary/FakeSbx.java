@@ -77,15 +77,17 @@ final class FakeSbx {
 
     /**
      * The identity token (what {@code --value-stdin} read) from the most recent
-     * {@code secret set-custom --sandbox <name> ...} call, or null if there was none. Lets a test
-     * learn the token the daemon minted for a sandbox - the same value the sbx proxy would then
-     * substitute into that sandbox's identity header.
+     * {@code secret set-custom --sandbox <name> ... --placeholder <identity placeholder>} call, or null
+     * if there was none. Lets a test learn the token the daemon minted for a sandbox - the same value
+     * the sbx proxy would then substitute into that sandbox's identity header. Other secrets of the
+     * sandbox (e.g. a credential's) are skipped.
      */
     String tokenFor(String sandboxName) {
         String marker = "secret set-custom --sandbox " + sandboxName + " ";
+        String identity = " --placeholder " + DaemonProcess.PLACEHOLDER + " ";
         String token = null;
         for (String call : calls()) {
-            if (call.startsWith(marker)) {
+            if (call.startsWith(marker) && call.contains(identity)) {
                 String value = stdinOf(call);
                 if (value != null) {
                     token = value;

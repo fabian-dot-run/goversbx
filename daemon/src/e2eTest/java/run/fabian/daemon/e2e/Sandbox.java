@@ -110,6 +110,20 @@ final class Sandbox {
         return new Sandbox(config, sbx, name, agent, kit, workspace, null);
     }
 
+    /**
+     * {@code sbx create} without a workspace that, unlike {@link #create}, does not fail when sbx
+     * refuses: returns null and appends sbx's output to {@code refusal} (for an agent name sbx may
+     * not know, see AntigravityKitTest).
+     */
+    static Sandbox createIfAccepted(E2eConfig config, Sbx sbx, String name, String agent, Path kit, StringBuilder refusal) {
+        Sbx.Result result = sbx.run(Duration.ofMinutes(15), createArgs(config, name, agent, kit, null));
+        if (!result.ok()) {
+            refusal.append(result.output());
+            return null;
+        }
+        return new Sandbox(config, sbx, name, agent, kit, null, null);
+    }
+
     private static List<String> createArgs(E2eConfig config, String name, String agent, Path kit, Path workspace) {
         List<String> args = new ArrayList<>(List.of("create", "--no-progress", "--kit", kit.toString()));
         if (config.sandboxApiPort != 8787) {              // the kits default to 8787

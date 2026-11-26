@@ -179,6 +179,38 @@ final class Daemon implements AutoCloseable {
         return decide(requestId, "deny");
     }
 
+    /** POST /api/credential-requests/{id}/approve; {@code expiresAt} null = the daemon's default. */
+    JsonNode approveCredential(String requestId, java.time.Instant expiresAt) {
+        String body = expiresAt == null ? "{\"decidedBy\":\"e2eTest\"}"
+                : "{\"decidedBy\":\"e2eTest\",\"expiresAt\":\"" + expiresAt + "\"}";
+        HttpResponse<String> response = postJson("/api/credential-requests/" + requestId + "/approve", body);
+        if (response.statusCode() != 200) {
+            fail("approve credential request " + requestId + " -> " + response.statusCode() + ": " + response.body()
+                    + "\nDaemon log tail:\n" + logTail(40));
+        }
+        JsonNode decided = parse(response.body());
+        System.out.println("    approve credential -> " + decided);
+        return decided;
+    }
+
+    /** GET /api/credentials: the sandboxes' credentials (never token values). */
+    JsonNode credentials() {
+        HttpResponse<String> response = get("/api/credentials");
+        if (response.statusCode() != 200) {
+            fail("GET /api/credentials -> " + response.statusCode() + ": " + response.body());
+        }
+        return parse(response.body());
+    }
+
+    Optional<JsonNode> credentialOf(String sandbox, String provider) {
+        for (JsonNode c : credentials()) {
+            if (sandbox.equals(c.path("sandbox").asText()) && provider.equals(c.path("provider").asText())) {
+                return Optional.of(c);
+            }
+        }
+        return Optional.empty();
+    }
+
     String log() {
         try {
             return Files.readString(log);

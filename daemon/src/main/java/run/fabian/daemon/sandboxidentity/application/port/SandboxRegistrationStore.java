@@ -26,17 +26,20 @@ public interface SandboxRegistrationStore {
 
     /**
      * A snapshot of the registrations: {@code registeredIncarnations} holds {@code name@id} keys,
-     * {@code tokenToName} maps each minted token to the sandbox it was registered for.
+     * {@code tokenToName} maps each minted token to the sandbox it was registered for, and
+     * {@code tokenToId} to that sandbox's {@code sbx ls} id - only for tokens whose id is known.
      */
-    record RegistrationState(Set<String> registeredIncarnations, Map<String, String> tokenToName) {
+    record RegistrationState(Set<String> registeredIncarnations, Map<String, String> tokenToName,
+            Map<String, String> tokenToId) {
 
         public RegistrationState {
             registeredIncarnations = Set.copyOf(registeredIncarnations);
             tokenToName = Map.copyOf(tokenToName);
+            tokenToId = Map.copyOf(tokenToId);
         }
 
         public static RegistrationState empty() {
-            return new RegistrationState(Set.of(), Map.of());
+            return new RegistrationState(Set.of(), Map.of(), Map.of());
         }
     }
 }

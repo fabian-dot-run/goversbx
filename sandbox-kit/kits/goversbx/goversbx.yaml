@@ -10,7 +10,8 @@ displayName: goversbx network access
 description: >-
   Lets the agent request outbound network access through the goversbx daemon running on the host,
   with a human approving each host. Registers the daemon's MCP endpoint with the agent found in the
-  sandbox (Claude Code, opencode, pi, oh-my-pi) and brings the goversbx-network-access skill.
+  sandbox (Claude Code, opencode, pi, oh-my-pi, Antigravity CLI agy) and brings the
+  goversbx-network-access skill.
   Does not start the daemon - it must already run on the host.
 
 args:
@@ -24,6 +25,11 @@ args:
     description: "The daemon's sandbox-facing port (GOVERSBX_SANDBOX_API_PORT)"
     pattern: '^[0-9]{1,5}$'
     env: GOVERSBX_DAEMON_PORT
+  gitlabUrl:
+    default: "https://gitlab.com"
+    description: "The GitLab instance register-mcp.sh sets the sandbox's git credential helper for"
+    pattern: '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*$'
+    env: GOVERSBX_GITLAB_URL
 
 capabilities:
   - type: com.docker.sandbox/network-policy@1
@@ -51,14 +57,14 @@ capabilities:
         # Install time, so the registration is in place before the agent reads its config.
         - command: sh /usr/share/goversbx/register-mcp.sh
           user: agent
-          env: [GOVERSBX_DAEMON_HOST, GOVERSBX_DAEMON_PORT]
+          env: [GOVERSBX_DAEMON_HOST, GOVERSBX_DAEMON_PORT, GOVERSBX_GITLAB_URL]
           description: Register the goversbx-network MCP endpoint with the installed agents
       startup:
         # Fallback, and the path for agents installed after create. The script is add-only and
         # idempotent: startup hooks run next to a live session.
         - command: sh /usr/share/goversbx/register-mcp.sh
           user: agent
-          env: [GOVERSBX_DAEMON_HOST, GOVERSBX_DAEMON_PORT]
+          env: [GOVERSBX_DAEMON_HOST, GOVERSBX_DAEMON_PORT, GOVERSBX_GITLAB_URL]
           description: Register the goversbx-network MCP endpoint (startup fallback)
 
   # Exactly ONE agent-context version: a kit declaring @1 and @2 creates fine but breaks

@@ -1,14 +1,20 @@
 package run.fabian.daemon;
 
+import run.fabian.daemon.admin.AdminEventStream;
 import run.fabian.daemon.admin.AdminTokenFilter;
 import run.fabian.daemon.admin.BrowserOpener;
 import run.fabian.daemon.admin.DaemonConfig;
 import run.fabian.daemon.admin.DashboardAutoOpener;
+import run.fabian.daemon.credentialaccess.adapter.gitlab.HttpGitLabProvider;
+import run.fabian.daemon.credentialaccess.adapter.network.NetworkAccessHostAdapter;
+import run.fabian.daemon.credentialaccess.adapter.persistence.FileCredentialStore;
+import run.fabian.daemon.credentialaccess.adapter.sbx.SbxCliSandboxSecretAdapter;
+import run.fabian.daemon.credentialaccess.adapter.web.CredentialAdminController;
+import run.fabian.daemon.credentialaccess.application.CredentialAccessService;
 import run.fabian.daemon.mcp.McpContext;
 import run.fabian.daemon.networkaccess.adapter.persistence.InMemoryRequestRepository;
 import run.fabian.daemon.networkaccess.adapter.sbx.SbxCliPolicyAdapter;
 import run.fabian.daemon.networkaccess.adapter.web.AdminApiController;
-import run.fabian.daemon.networkaccess.adapter.web.AdminEventStream;
 import run.fabian.daemon.networkaccess.adapter.web.JsonSupport;
 import run.fabian.daemon.networkaccess.application.NetworkAccessService;
 import run.fabian.daemon.networkaccess.application.port.RequestRepository;
@@ -28,6 +34,10 @@ import org.eclipse.jetty.ee10.servlet.ServletHolder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.http.HttpClient;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -81,7 +91,24 @@ public final class Main {
                 identityTargetHost, identityEnvVar, identityPlaceholder, identitySandboxPattern);
         log.info("Sandbox registrations are kept in {}", registrationStore.file());
 
-        McpContext mcp = McpContext.build(networkAccessService, sandboxIdentityService);
+        // Credentials (epic 0004): GitLab tokens minted with the user's own token, attached to one
+        // sandbox behind a placeholder. Refused in dry-run - a real token must not be minted for a
+        // sandbox it can never reach.
+        String gitLabUrlOverride = env("GOVERSBX_GITLAB_URL", null);
+        // glab, the token command and sbx run in the state dir, never in the directory the daemon was
+        // started from (a project a sandbox can write to: glab would read its repo-local config).
+        Path workingDirectory = DaemonConfig.workingDirectory();
+        HttpGitLabProvider gitLab = new HttpGitLabProvider(
+                env("GOVERSBX_GLAB", "glab"), DaemonConfig.gitLabSettingsFile(), gitLabUrlOverride, workingDirectory,
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), Clock.systemUTC());
+        FileCredentialStore credentialStore = new FileCredentialStore(DaemonConfig.credentialsFile());
+        CredentialAccessService credentialAccessService = new CredentialAccessService(
+                List.of(gitLab), new SbxCliSandboxSecretAdapter(sbxBinary, workingDirectory), credentialStore,
+                new NetworkAccessHostAdapter(networkAccessService), Clock.systemUTC(), dryRun);
+        credentialAccessService.start();
+        log.info("Sandbox credentials are kept in {}", credentialStore.file());
+
+        McpContext mcp = McpContext.build(networkAccessService, sandboxIdentityService, credentialAccessService);
 
         // Javalin 7: routes are registered on config.routes inside create(...), not on the instance.
         Javalin sandboxApp = Javalin.create(cfg -> {
@@ -92,7 +119,7 @@ public final class Main {
         sandboxApp.start(sandboxApiBind, sandboxApiPort);
         log.info("Sandbox-facing MCP endpoint listening on {}:{}/mcp", sandboxApiBind, sandboxApiPort);
 
-        AdminEventStream eventStream = new AdminEventStream(networkAccessService);
+        AdminEventStream eventStream = new AdminEventStream(networkAccessService, credentialAccessService);
         Javalin adminApp = Javalin.create(cfg -> {
             cfg.jsonMapper(new JavalinJackson(JsonSupport.MAPPER, false));
             cfg.staticFiles.add("/public");
@@ -102,22 +129,26 @@ public final class Main {
             new AdminApiController(networkAccessService).registerRoutes(cfg.routes);
             eventStream.registerRoutes(cfg.routes);
             new SandboxIdentityController(sandboxIdentityService).registerRoutes(cfg.routes);
+            new CredentialAdminController(credentialAccessService).registerRoutes(cfg.routes);
         });
         adminApp.start("127.0.0.1", adminPort);
         log.info("Admin UI + API listening on 127.0.0.1:{} (loopback only, token-gated)", adminPort);
 
         if (config.autoOpenDashboard()) {
-            networkAccessService.subscribe(new DashboardAutoOpener(
+            DashboardAutoOpener autoOpener = new DashboardAutoOpener(
                     adminPort, config.adminToken(), new BrowserOpener(config.browserOpenerCommand()),
-                    eventStream::hasConnectedClients, config.autoOpenCooldownMillis()));
+                    eventStream::hasConnectedClients, config.autoOpenCooldownMillis());
+            networkAccessService.subscribe(autoOpener);
+            credentialAccessService.subscribe(autoOpener);
             log.info("Dashboard auto-open is on (disable via autoOpenDashboard=false in the config file)");
         }
 
         if (dryRun) {
-            log.warn("GOVERSBX_SBX_DRY_RUN=true - approvals and sandbox-identity registration will NOT actually call the sbx CLI");
+            log.warn("GOVERSBX_SBX_DRY_RUN=true - approvals and sandbox-identity registration will NOT actually call the sbx CLI; credential requests are refused");
         }
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            credentialAccessService.stop();
             mcp.close();
             sandboxApp.stop();
             adminApp.stop();

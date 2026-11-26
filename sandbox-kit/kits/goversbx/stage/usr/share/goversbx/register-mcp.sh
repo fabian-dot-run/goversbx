@@ -13,13 +13,20 @@
 # on purpose: gateway calls start on the host and bypass the proxy, so the daemon would see the raw
 # placeholder from every sandbox (docs/specs/0003-sbx-env-native/epic.md, D8).
 #
-# An agent that is not installed is skipped silently. A config file that exists but is not valid
-# JSON is never overwritten: that agent's step fails, the others still run, and the script exits 1.
+# Also sets a git credential helper for the GitLab instance (GOVERSBX_GITLAB_URL, kit arg
+# gitlabUrl), so plain https git URLs work once the sandbox holds a credential from goversbx.
+#
+# An agent that is not installed is skipped silently, so is git. A config file that exists but is
+# not valid JSON is never overwritten: that agent's step fails, the others still run, and the
+# script exits 1 (an empty agy mcp_config.json counts as {} - a fresh agy login leaves one).
 DAEMON_HOST="${GOVERSBX_DAEMON_HOST:-host.docker.internal}"
 DAEMON_PORT="${GOVERSBX_DAEMON_PORT:-8787}"
 URL="http://${DAEMON_HOST}:${DAEMON_PORT}/mcp"
 PLACEHOLDER="goversbx-sandbox-identity-placeholder-v1"
 SKILL_NAME="goversbx-network-access"
+GITLAB_URL="${GOVERSBX_GITLAB_URL:-https://gitlab.com}"
+# MUST match the daemon's GitLab placeholder (the value sbx's proxy swaps for the minted token).
+GITLAB_PLACEHOLDER="goversbx-gitlab-token-placeholder-v1"
 SKILL_SRC="/usr/share/goversbx/skills/$SKILL_NAME"
 # Outside the kit (`goversbx upgrade --exec` copies this directory into a sandbox sbx cannot add a
 # kit to) the skill lies next to this script.
@@ -154,9 +161,70 @@ register_omp() {
   link_skill "$agent_dir/skills"
 }
 
+# --- Google Antigravity CLI (agy) -------------------------------------------------------------
+# Global ~/.gemini/config/mcp_config.json, "mcpServers": { name: { serverUrl, headers, timeoutSeconds } },
+# shared by the Antigravity app, CLI and IDE (the workspace's .agents/mcp_config.json is the user's
+# checkout and stays untouched); skills in ~/.gemini/config/skills. MCP tools run in Ask mode unless
+# permissions.allow in ~/.gemini/antigravity-cli/settings.json allows them, so the goversbx tools are
+# pre-allowed there: calling them only asks the human on the host. agy is a native binary, so the
+# merges use jq (docs/specs/0009-antigravity-agent/epic.md).
+
+# Applies a jq filter to a JSON file and writes jq's output back only when it differs (`cat >`
+# keeps owner and mode). A missing or blank file counts as {} - a fresh agy login leaves a 0-byte
+# mcp_config.json; a file jq cannot take is never overwritten. $1 = file, $2 = filter, rest = jq args.
+jq_update() {
+  f="$1"; filter="$2"; shift 2
+  tmp="$(mktemp)" || return 1
+  if [ -f "$f" ] && grep -q '[^[:space:]]' "$f"; then
+    jq "$@" "$filter" "$f" > "$tmp"
+  else
+    printf '{}' | jq "$@" "$filter" > "$tmp"
+  fi || { rm -f "$tmp"; say "$f is not valid JSON (or not of the expected shape), not overwriting"; return 1; }
+  rc=0
+  cmp -s "$tmp" "$f" || { mkdir -p "$(dirname "$f")" && cat "$tmp" > "$f"; } || rc=1
+  rm -f "$tmp"; return $rc
+}
+
+register_agy() {
+  cfg="${AGY_MCP_CONFIG:-$HOME/.gemini/config/mcp_config.json}"
+  settings="${AGY_SETTINGS:-$HOME/.gemini/antigravity-cli/settings.json}"
+  has jq || { say "jq not found - cannot merge $cfg"; return 1; }
+  # timeoutSeconds 150 covers the tools' 120 s maximum wait (agy's default limit is 3 min).
+  jq_update "$cfg" '.mcpServers["goversbx-network"] = {
+      "serverUrl": $url, "headers": { "X-Goversbx-Sandbox-Name": $placeholder }, "timeoutSeconds": 150 }' \
+    --arg url "$URL" --arg placeholder "$PLACEHOLDER" || return 1
+  link_skill "$HOME/.gemini/config/skills"
+  # The settings file is created (mode 600, like agy's own) only where agy is installed.
+  if [ ! -f "$settings" ]; then
+    has agy || return 0
+    mkdir -p "$(dirname "$settings")" && (umask 077 && : > "$settings") || return 1
+  fi
+  jq_update "$settings" '.permissions.allow = ((.permissions.allow // [])
+      | if any(.[]; . == $rule) then . else . + [$rule] end)' --arg rule "mcp(goversbx-network/*)"
+}
+
 run() { # $1 = agent label, $2 = function
   if "$2"; then say "registered with $1 ($URL)"; else say "could not register with $1"; failed="$failed $1"; fi
 }
+
+# --- git --------------------------------------------------------------------------------------
+# git asks the helper only after a 401, so anonymous access to public projects stays anonymous.
+# git builds the Basic header from oauth2:<placeholder> and the sbx proxy substitutes inside it.
+# The helper answers `get` only and ignores `store`/`erase` (there is nothing to store: the token
+# never enters the sandbox). Set once with --global; a helper for exactly this URL in any scope
+# (the user's, or one sbx brings) is never touched (docs/specs/0004-credential-requests/slice-2.md,
+# P1/P3). Read from / so a repository's local config does not count.
+set_git_helper() {
+  printf '%s' "$GITLAB_URL" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*$' \
+    || { say "GOVERSBX_GITLAB_URL is not an https://host[:port][/path] URL: $GITLAB_URL"; return 1; }
+  key="credential.$GITLAB_URL.helper"
+  (cd / && git config --get-all "$key") >/dev/null 2>&1 && return 0
+  git config --global "$key" \
+    "!f() { test \"\$1\" != get || printf \"username=oauth2\\npassword=$GITLAB_PLACEHOLDER\\n\"; }; f" || return 1
+  say "git credential helper set for $GITLAB_URL (plain https git URLs use the goversbx credential)"
+}
+
+if has git; then set_git_helper || { say "could not set the git credential helper"; failed="$failed git"; }; fi
 
 has claude && run "Claude Code" register_claude
 { has opencode || [ -d "$HOME/.config/opencode" ]; } && run opencode register_opencode
@@ -164,6 +232,7 @@ if [ -n "$JS_RUNTIME" ]; then
   { has pi || [ -d "$HOME/.pi" ]; } && run pi register_pi
   { has omp || [ -d "$HOME/.omp" ]; } && run oh-my-pi register_omp
 fi
+{ has agy || [ -d "$HOME/.gemini" ]; } && run agy register_agy
 
 [ -z "$failed" ] || { say "failed for:$failed"; exit 1; }
 exit 0

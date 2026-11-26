@@ -65,7 +65,7 @@ class ClientCapabilityMatrixTest {
         params.set("capabilities", capabilities);
         params.set("clientInfo", clientInfo);
         Mcp mcp = daemon.mcp(matrixToken).initialize(params.toString());
-        assertEquals(2, mcp.request("tools/list", "{}").path("result").path("tools").size());
+        assertEquals(6, mcp.request("tools/list", "{}").path("result").path("tools").size());   // 2 network + 4 credential tools
         assertEquals("Still pending", Mcp.text(mcp.callTool("request_network_access",
                 Mcp.args("host", "matrix.example", "reason", "r", "timeoutSeconds", 1))).substring(0, 13));
     }

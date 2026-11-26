@@ -1,11 +1,24 @@
 package run.fabian.daemon.sandboxidentity.application.port;
 
 import java.util.List;
+import java.util.Optional;
 
-/** Driven port for discovering currently-running sandboxes via {@code sbx ls}. */
+/** Driven port for discovering sandboxes via {@code sbx ls}. */
 public interface SbxSandboxListPort {
 
     List<RunningSandbox> listRunningSandboxes();
+
+    /**
+     * The id of the sandbox named {@code name}, when {@code sbx ls} lists one - for a registration
+     * by name only (the admin endpoint). An adapter that sees stopped sandboxes too should include
+     * them: a sandbox is registered right after {@code sbx env create}, possibly before it runs.
+     */
+    default Optional<String> idOf(String name) {
+        return listRunningSandboxes().stream()
+                .filter(sandbox -> sandbox.name().equals(name) && sandbox.id() != null)
+                .map(RunningSandbox::id)
+                .findFirst();
+    }
 
     /**
      * One running sandbox. {@code id} changes when a sandbox is removed and created again under the

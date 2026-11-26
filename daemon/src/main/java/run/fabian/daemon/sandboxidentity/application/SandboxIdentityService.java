@@ -1,6 +1,7 @@
 package run.fabian.daemon.sandboxidentity.application;
 
 import run.fabian.daemon.sandboxidentity.api.SandboxIdentityApi;
+import run.fabian.daemon.sandboxidentity.api.SandboxRef;
 import run.fabian.daemon.sandboxidentity.application.port.SandboxRegistrationStore;
 import run.fabian.daemon.sandboxidentity.application.port.SandboxRegistrationStore.RegistrationState;
 import run.fabian.daemon.sandboxidentity.application.port.SbxCustomSecretPort;
@@ -11,6 +12,7 @@ import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -23,11 +25,11 @@ import java.util.regex.Pattern;
  *
  * <p><strong>The substituted value is a per-sandbox secret token, not the sandbox name.</strong>
  * This is what makes the identity unforgeable: the daemon mints a random token per sandbox, hands
- * it to the sbx proxy as the {@code set-custom --value-stdin}, and keeps a private token &rarr; name map.
- * A sandbox only ever sees the placeholder; the proxy rewrites that placeholder to the sandbox's
- * own token on the way out. A rogue agent that supplies any other header value - a guessed name,
- * another sandbox's name, or the placeholder itself - can never produce a victim's token, so
- * {@link #resolveSandboxName(String)} either maps it to the caller's own sandbox or rejects it.
+ * it to the sbx proxy as the {@code set-custom --value-stdin}, and keeps a private token &rarr;
+ * sandbox map. A sandbox only ever sees the placeholder; the proxy rewrites that placeholder to the
+ * sandbox's own token on the way out. A rogue agent that supplies any other header value - a guessed
+ * name, another sandbox's name, or the placeholder itself - can never produce a victim's token, so
+ * {@link #resolveSandbox(String)} either maps it to the caller's own sandbox or rejects it.
  * (Using the name as the value would not work: the daemon could not tell a proxy-substituted name
  * from one a sandbox typed in by hand, since names are public.)
  *
@@ -79,12 +81,13 @@ public final class SandboxIdentityService implements SandboxIdentityApi {
      */
     private final Set<String> registered = ConcurrentHashMap.newKeySet();
     /**
-     * Minted identity tokens &rarr; the sandbox name each was registered for. The proxy substitutes a
-     * sandbox's placeholder to its token, so an incoming token resolves back to its name here. Old
-     * tokens (after a re-registration) are left in place - each still only ever maps to its own
-     * sandbox, so they stay safe; the map grows slowly over a daemon's lifetime, acceptable for now.
+     * Minted identity tokens &rarr; the sandbox incarnation each was registered for (name, and the
+     * {@code sbx ls} id when known). The proxy substitutes a sandbox's placeholder to its token, so an
+     * incoming token resolves back to its sandbox here. Old tokens (after a re-registration) are left
+     * in place - each still only ever maps to its own incarnation, so they stay safe; the map grows
+     * slowly over a daemon's lifetime, acceptable for now.
      */
-    private final Map<String, String> tokenToName = new ConcurrentHashMap<>();
+    private final Map<String, SandboxRef> tokens = new ConcurrentHashMap<>();
 
     public SandboxIdentityService(
             SbxCustomSecretPort secretPort, SbxSandboxListPort listPort,
@@ -116,7 +119,7 @@ public final class SandboxIdentityService implements SandboxIdentityApi {
         this.sandboxNamePattern = sandboxNamePattern;
         RegistrationState saved = store.load();
         registered.addAll(saved.registeredIncarnations());
-        tokenToName.putAll(saved.tokenToName());
+        saved.tokenToName().forEach((token, name) -> tokens.put(token, new SandboxRef(name, saved.tokenToId().get(token))));
         if (!saved.registeredIncarnations().isEmpty() || !saved.tokenToName().isEmpty()) {
             log.info("Restored {} sandbox registration(s) and {} identity token(s) from the previous run",
                     saved.registeredIncarnations().size(), saved.tokenToName().size());
@@ -124,11 +127,11 @@ public final class SandboxIdentityService implements SandboxIdentityApi {
     }
 
     @Override
-    public Optional<String> resolveSandboxName(String identityHeaderValue) {
+    public Optional<SandboxRef> resolveSandbox(String identityHeaderValue) {
         if (identityHeaderValue == null) {
             return Optional.empty();
         }
-        return Optional.ofNullable(tokenToName.get(identityHeaderValue));
+        return Optional.ofNullable(tokens.get(identityHeaderValue));
     }
 
     @Override
@@ -138,29 +141,38 @@ public final class SandboxIdentityService implements SandboxIdentityApi {
             if (registered.contains(key) || !sandboxNamePattern.matcher(sandbox.name()).matches()) {
                 continue;
             }
-            SandboxRegistrationResult result = register(sandbox.name());
-            if (result.applied()) {
-                registered.add(key);
-                persist();
-            } else {
+            SandboxRegistrationResult result = register(sandbox.name(), sandbox.id(), key);
+            if (!result.applied()) {
                 log.warn("Failed to register sandbox identity for {}: {}", sandbox.name(), result.output());
             }
         }
     }
 
     /**
-     * Mints a fresh token for {@code sandboxName}, registers it as the substitution secret, and - on
-     * success - records (and persists) the token so {@link #resolveSandboxName(String)} recognizes
-     * it. Called both by the reactive pass and by the admin endpoint; doesn't touch the
-     * {@code registered} set (the admin path doesn't know the incarnation id), so the next reactive
-     * pass may register once more, which is harmless.
+     * The admin endpoint's registration by name: looks the sandbox's id up in {@code sbx ls} (stopped
+     * ones too - this runs right after {@code sbx env create}), so its token resolves to that
+     * incarnation, which then counts as registered. Without an id the token resolves with an unknown
+     * one, and the next reactive pass may register once more, which is harmless.
      */
     public SandboxRegistrationResult register(String sandboxName) {
+        String id = listPort.idOf(sandboxName).orElse(null);
+        return register(sandboxName, id, id == null ? null : sandboxName + "@" + id);
+    }
+
+    /**
+     * Mints a fresh token for the sandbox, registers it as the substitution secret, and - on
+     * success - records (and persists) the token, so {@link #resolveSandbox(String)} recognizes it,
+     * and the incarnation key when there is one.
+     */
+    private SandboxRegistrationResult register(String sandboxName, String sandboxId, String incarnationKey) {
         String token = newToken();
         SbxCustomSecretPort.Result result =
                 secretPort.registerPlaceholderSecret(sandboxName, targetHost, envVarName, placeholder, token);
         if (result.applied()) {
-            tokenToName.put(token, sandboxName);
+            tokens.put(token, new SandboxRef(sandboxName, sandboxId));
+            if (incarnationKey != null) {
+                registered.add(incarnationKey);
+            }
             persist();
         }
         return new SandboxRegistrationResult(sandboxName, result.applied(), result.output());
@@ -168,7 +180,15 @@ public final class SandboxIdentityService implements SandboxIdentityApi {
 
     /** Saves a consistent snapshot; serialized so two concurrent registrations can't interleave writes. */
     private synchronized void persist() {
-        store.save(new RegistrationState(Set.copyOf(registered), Map.copyOf(tokenToName)));
+        Map<String, String> tokenToName = new HashMap<>();
+        Map<String, String> tokenToId = new HashMap<>();
+        tokens.forEach((token, sandbox) -> {
+            tokenToName.put(token, sandbox.name());
+            if (sandbox.id() != null) {
+                tokenToId.put(token, sandbox.id());
+            }
+        });
+        store.save(new RegistrationState(Set.copyOf(registered), tokenToName, tokenToId));
     }
 
     private static String newToken() {

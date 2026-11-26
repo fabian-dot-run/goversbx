@@ -9,7 +9,8 @@ import java.util.Optional;
 public interface SandboxIdentityApi {
 
     /**
-     * Resolves the proxy-substituted identity header value to the sandbox it was minted for.
+     * Resolves the proxy-substituted identity header value to the sandbox incarnation it was minted
+     * for (name, and the {@code sbx ls} id when known).
      *
      * <p>The substituted value is a per-sandbox <em>secret token</em> the daemon minted and handed
      * to the sbx proxy; a sandbox never sees it and cannot forge it. Returns empty when the value
@@ -19,7 +20,7 @@ public interface SandboxIdentityApi {
      * trigger registration and ask the sandbox to retry; it must <em>not</em> treat the header
      * value as a sandbox name.
      */
-    Optional<String> resolveSandboxName(String identityHeaderValue);
+    Optional<SandboxRef> resolveSandbox(String identityHeaderValue);
 
     /** Registers every currently-running sandbox this service doesn't yet know about. Best-effort; never throws. */
     void registerAnyUnregisteredSandboxes();

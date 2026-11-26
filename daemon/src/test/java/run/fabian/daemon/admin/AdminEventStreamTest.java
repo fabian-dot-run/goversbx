@@ -1,8 +1,10 @@
-package run.fabian.daemon.networkaccess.adapter.web;
+package run.fabian.daemon.admin;
 
 import io.javalin.Javalin;
 import io.javalin.testtools.JavalinTest;
 import org.junit.jupiter.api.Test;
+import run.fabian.daemon.credentialaccess.adapter.web.CredentialServiceFixture;
+import run.fabian.daemon.credentialaccess.api.CredentialRequestView;
 import run.fabian.daemon.networkaccess.adapter.persistence.InMemoryRequestRepository;
 import run.fabian.daemon.networkaccess.adapter.sbx.SbxCliPolicyAdapter;
 import run.fabian.daemon.networkaccess.api.NetworkAccessRequestView;
@@ -20,14 +22,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AdminEventStreamTest {
 
     @Test
-    void streamsCreatedAndDecidedEvents() {
+    void streamsNetworkAndCredentialEvents() {
         NetworkAccessService service = new NetworkAccessService(new InMemoryRequestRepository(), new SbxCliPolicyAdapter("sbx", true));
-        Javalin app = Javalin.create(config -> new AdminEventStream(service).registerRoutes(config.routes));
+        CredentialServiceFixture credentials = new CredentialServiceFixture();
+        Javalin app = Javalin.create(config ->
+                new AdminEventStream(service, credentials.service).registerRoutes(config.routes));
 
         JavalinTest.test(app, (server, client) -> {
             // Javalin only upgrades to SSE for this Accept header (EventSource sends it). javalin-testtools
@@ -52,6 +57,19 @@ class AdminEventStreamTest {
                 List<String> decidedEvent = nextEvent(stream);
                 assertEquals("decided", decidedEvent.get(0));
                 assertTrue(decidedEvent.get(1).contains("\"status\":\"DENIED\""), decidedEvent.get(1));
+
+                CredentialRequestView credentialRequest = credentials.pendingRequest("sandbox-1");
+                List<String> credentialCreated = nextEvent(stream);
+                assertEquals("credential-created", credentialCreated.get(0));
+                assertTrue(credentialCreated.get(1).contains("\"path\":\"acme/shop\""), credentialCreated.get(1));
+
+                credentials.service.approve(credentialRequest.id(), null, null, "fabian");
+                List<List<String>> approvalEvents = List.of(nextEvent(stream), nextEvent(stream));
+                List<String> names = approvalEvents.stream().map(event -> event.get(0)).sorted().toList();
+                assertEquals(List.of("credential-changed", "credential-decided"), names);
+                for (List<String> event : approvalEvents) {
+                    assertFalse(event.get(1).contains(CredentialServiceFixture.FakeProvider.MINTED_VALUE_PREFIX), event.get(1));
+                }
             }
         });
     }

@@ -13,6 +13,7 @@ import run.fabian.daemon.networkaccess.adapter.sbx.SbxCliPolicyAdapter;
 import run.fabian.daemon.networkaccess.api.RequestStatus;
 import run.fabian.daemon.networkaccess.application.NetworkAccessService;
 import run.fabian.daemon.sandboxidentity.api.SandboxIdentityApi;
+import run.fabian.daemon.sandboxidentity.api.SandboxRef;
 
 import java.time.Duration;
 import java.util.List;
@@ -41,8 +42,8 @@ class McpEndpointIntegrationTest {
     private static SandboxIdentityApi noopSandboxIdentity() {
         return new SandboxIdentityApi() {
             @Override
-            public java.util.Optional<String> resolveSandboxName(String identityHeaderValue) {
-                return java.util.Optional.of("test-sandbox");
+            public java.util.Optional<SandboxRef> resolveSandbox(String identityHeaderValue) {
+                return java.util.Optional.of(new SandboxRef("test-sandbox", "id-of-test-sandbox"));
             }
 
             @Override
@@ -55,7 +56,7 @@ class McpEndpointIntegrationTest {
     @Test
     void listsBothTools() {
         NetworkAccessService service = new NetworkAccessService(new InMemoryRequestRepository(), new SbxCliPolicyAdapter("sbx", true));
-        McpContext mcp = McpContext.build(service, noopSandboxIdentity());
+        McpContext mcp = McpContext.build(service, noopSandboxIdentity(), new StubCredentialAccessApi());
 
         JavalinTest.test(newApp(mcp), (server, client) -> {
             try (McpSyncClient mcpClient = connect(client.getOrigin())) {
@@ -70,7 +71,7 @@ class McpEndpointIntegrationTest {
     @Test
     void requestNetworkAccessReturnsPendingWhenNobodyDecides() {
         NetworkAccessService service = new NetworkAccessService(new InMemoryRequestRepository(), new SbxCliPolicyAdapter("sbx", true));
-        McpContext mcp = McpContext.build(service, noopSandboxIdentity());
+        McpContext mcp = McpContext.build(service, noopSandboxIdentity(), new StubCredentialAccessApi());
 
         JavalinTest.test(newApp(mcp), (server, client) -> {
             try (McpSyncClient mcpClient = connect(client.getOrigin())) {
@@ -88,7 +89,7 @@ class McpEndpointIntegrationTest {
     void requestNetworkAccessUnblocksAsSoonAsApproved() throws Exception {
         InMemoryRequestRepository repository = new InMemoryRequestRepository();
         NetworkAccessService service = new NetworkAccessService(repository, new SbxCliPolicyAdapter("sbx", true));
-        McpContext mcp = McpContext.build(service, noopSandboxIdentity());
+        McpContext mcp = McpContext.build(service, noopSandboxIdentity(), new StubCredentialAccessApi());
 
         ExecutorService approver = Executors.newSingleThreadExecutor();
         try {
@@ -120,7 +121,7 @@ class McpEndpointIntegrationTest {
         NetworkAccessService service = new NetworkAccessService(new InMemoryRequestRepository(), new SbxCliPolicyAdapter("sbx", true));
         SandboxIdentityApi sandboxIdentityApi = new SandboxIdentityApi() {
             @Override
-            public java.util.Optional<String> resolveSandboxName(String identityHeaderValue) {
+            public java.util.Optional<SandboxRef> resolveSandbox(String identityHeaderValue) {
                 // The raw placeholder (or any unknown value) doesn't resolve: the sandbox isn't registered.
                 return java.util.Optional.empty();
             }
@@ -130,7 +131,7 @@ class McpEndpointIntegrationTest {
                 registrationTriggered.set(true);
             }
         };
-        McpContext mcp = McpContext.build(service, sandboxIdentityApi);
+        McpContext mcp = McpContext.build(service, sandboxIdentityApi, new StubCredentialAccessApi());
 
         JavalinTest.test(newApp(mcp), (server, client) -> {
             try (McpSyncClient mcpClient = connectWithHeader(client.getOrigin(), McpContext.SANDBOX_NAME_HEADER, placeholder)) {
@@ -194,7 +195,7 @@ class McpEndpointIntegrationTest {
     @Test
     void checkStatusForUnknownIdIsError() {
         NetworkAccessService service = new NetworkAccessService(new InMemoryRequestRepository(), new SbxCliPolicyAdapter("sbx", true));
-        McpContext mcp = McpContext.build(service, noopSandboxIdentity());
+        McpContext mcp = McpContext.build(service, noopSandboxIdentity(), new StubCredentialAccessApi());
 
         JavalinTest.test(newApp(mcp), (server, client) -> {
             try (McpSyncClient mcpClient = connect(client.getOrigin())) {

@@ -1,6 +1,6 @@
 body {
   font-family: system-ui, sans-serif;
-  max-width: 960px;
+  max-width: 1200px;
   margin: 2rem auto;
   padding: 0 1rem;
   color: #1a1a1a;
@@ -117,4 +117,114 @@ tr.highlight td {
   padding: 0.6rem 0.8rem;
   border-radius: 4px;
   font-size: 0.9rem;
+}
+
+h2 {
+  margin-top: 2rem;
+  border-bottom: 2px solid #eee;
+  padding-bottom: 0.25rem;
+}
+
+h3 {
+  color: #444;
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.hint {
+  color: #777;
+  font-size: 0.8rem;
+}
+
+.kind {
+  color: #666;
+  font-size: 0.8rem;
+}
+
+.scope-entry {
+  margin-bottom: 0.35rem;
+}
+
+ul.permissions {
+  list-style: none;
+  margin: 0.25rem 0 0;
+  padding: 0;
+}
+
+ul.permissions li {
+  margin-bottom: 0.3rem;
+}
+
+ul.permissions li.held {
+  color: #555;
+}
+
+ul.permissions .description {
+  color: #777;
+  font-size: 0.8rem;
+  margin-left: 1.4rem;
+}
+
+ul.permissions li.held .description {
+  margin-left: 0;
+}
+
+.tag {
+  font-size: 0.7rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  background: #eee;
+  color: #555;
+}
+
+.tag-new {
+  background: #ddf4ff;
+  color: #0550ae;
+  font-weight: 600;
+}
+
+.extends {
+  margin-top: 0.3rem;
+  font-size: 0.8rem;
+  color: #9a6700;
+  background: #fff8c5;
+  padding: 0.2rem 0.4rem;
+  border-radius: 4px;
+}
+
+.error {
+  color: #82071e;
+  font-size: 0.85rem;
+  margin-top: 0.3rem;
+}
+
+.ok {
+  color: #116329;
+}
+
+.setup {
+  background: #f6f8fa;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  padding: 0.5rem 1rem 1rem;
+}
+
+.setup label {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.setup input {
+  display: block;
+  width: 100%;
+  max-width: 32rem;
+  margin-top: 0.2rem;
+  padding: 0.3rem;
+  font: inherit;
+  font-weight: normal;
 }
