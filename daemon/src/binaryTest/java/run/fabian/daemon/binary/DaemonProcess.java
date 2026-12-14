@@ -31,6 +31,10 @@ final class DaemonProcess implements AutoCloseable {
 
     static final ObjectMapper JSON = new ObjectMapper();
     static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    /**
+     * An identity header value no registration carries: what a call looks like that did not come
+     * through a sandbox's own gateway registration (the name is from the days of the proxy placeholder).
+     */
     static final String PLACEHOLDER = "goversbx-sandbox-identity-placeholder-v1";
     /** Fixed admin token for tests (the daemon takes it from GOVERSBX_ADMIN_TOKEN); admin calls carry it. */
     static final String ADMIN_TOKEN = "test-admin-token";
@@ -160,10 +164,10 @@ final class DaemonProcess implements AutoCloseable {
 
     /**
      * Registers {@code name} through the loopback admin endpoint (what an operator pre-warming a
-     * sandbox does) and returns the identity token the daemon injected for it - read from the
+     * sandbox does) and returns the identity token the daemon minted for it - read from the
      * daemon's dry-run output, or, in real mode, from the {@link FakeSbx} recording of what
-     * {@code secret set-custom --value-stdin} read. This is the trusted, host-side channel standing in for the
-     * sbx proxy; a sandbox can never obtain this value.
+     * {@code secret set mcp:goversbx-<name>:token} read. This is the trusted, host-side channel standing
+     * in for the sbx gateway; a sandbox can never obtain this value.
      */
     String tokenFor(String name) {
         HttpResponse<String> response = postJson(admin("/api/sandboxes/" + name + "/register"), "");
@@ -179,6 +183,24 @@ final class DaemonProcess implements AutoCloseable {
             fail("no identity token minted for " + name + "; register output: " + output + "; sbx calls: " + sbx.calls());
         }
         return token;
+    }
+
+    /**
+     * Waits until the daemon has stopped calling sbx for a moment. A call whose identity does not
+     * resolve is answered at once and the registration pass runs behind it; a test that looks at
+     * what the pass did waits here first.
+     */
+    void awaitSbxQuiet() {
+        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        int seen = -1;
+        while (System.nanoTime() < deadline) {
+            sleep(400);
+            int now = sbx.calls().size();
+            if (now == seen) {
+                return;
+            }
+            seen = now;
+        }
     }
 
     HttpResponse<String> get(URI uri) {

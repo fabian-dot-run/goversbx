@@ -17,7 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code goversbx-daemon config ...} as a process (spec 0003 slice 3: S1, S5-S8, S10): the file work
+ * {@code goversbx-daemon config ...} as a process (spec 0003 slice 3: S1, S5-S8, S10; spec 0006
+ * slice 1: S7, the {@code mcp.servers} anchor): the file work
  * behind {@code goversbx setup/init/run}. It runs in the same binary as the daemon, so its YAML
  * parsing and every branch here are part of the native image's metadata - a path without a test
  * fails only in the released binary.
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ConfigCommandTest {
 
     private static final String KIT = "/opt/goversbx/share/goversbx/kits/goversbx";
+    private static final String ANCHOR = "mcp:\n  servers:\n    - name: goversbx\n      url: http://127.0.0.1:8787/mcp/setup\n";
 
     @TempDir
     Path dir;
@@ -64,9 +66,9 @@ class ConfigCommandTest {
         Result created = userDefaults(file, "--agent", "claude");
 
         assertEquals(0, created.exit(), created.err());
-        assertEquals("schemaVersion: \"1\"\nagent: claude\nworkspace: ${{ env.projectDir }}\nkits:\n  - source: " + KIT + "\n",
+        assertEquals("schemaVersion: \"1\"\nagent: claude\nworkspace: ${{ env.projectDir }}\nkits:\n  - source: " + KIT + "\n" + ANCHOR,
                 Files.readString(file));
-        assertEquals("created with agent claude and the goversbx kit\n", created.out());
+        assertEquals("created with agent claude, the goversbx kit and the goversbx MCP entry\n", created.out());
 
         Result again = userDefaults(file);
         assertEquals(0, again.exit(), again.err());
@@ -80,7 +82,7 @@ class ConfigCommandTest {
 
         assertEquals(0, created.exit(), created.err());
         String text = Files.readString(dir.resolve("home").resolve(".sbxenv.yaml"));
-        assertTrue(text.contains("agent: codex") && text.contains("      daemonPort: \"9001\"\n"), text);
+        assertTrue(text.contains("agent: codex") && text.contains("      url: http://127.0.0.1:9001/mcp/setup\n") && !text.contains("daemonPort"), text);
         assertEquals("codex\n", config("user-defaults", "--print-agent").out());
     }
 
@@ -93,10 +95,36 @@ class ConfigCommandTest {
         Result edited = userDefaults(file);
 
         assertEquals(0, edited.exit(), edited.err());
-        assertEquals("# mine\nschemaVersion: \"1\"\nagent: 'claude'  # quoted\nworkspace: .\nkits:\n  - other   # theirs\n  - source: " + KIT + "\n",
+        assertEquals("# mine\nschemaVersion: \"1\"\nagent: 'claude'  # quoted\nworkspace: .\nkits:\n  - other   # theirs\n  - source: " + KIT + "\n" + ANCHOR,
                 Files.readString(file));
         assertEquals(original, Files.readString(Path.of(file + ".goversbx-bak")));
-        assertEquals(3, edited.out().lines().count(), edited.out());
+        assertEquals(4, edited.out().lines().count(), edited.out());
+        assertTrue(edited.out().contains("daemonPort removed") && edited.out().contains("goversbx MCP entry added"), edited.out());
+    }
+
+    /** Spec 0006 slice 1, S7: the anchor next to a user's own server, in block and in flow style. */
+    @Test
+    void keepsOneAnchorNextToTheUsersServersAndFollowsThePort() throws IOException {
+        String head = "agent: claude\nworkspace: .\nkits:\n  - " + KIT + "\n";
+        Path block = Files.writeString(dir.resolve("block.yaml"), head + "mcp:\n  servers:\n    - name: mine\n      url: https://mcp.example.com/mcp\n");
+        Path flow = Files.writeString(dir.resolve("flow.yaml"), head + "mcp: {servers: [{name: goversbx, url: \"http://127.0.0.1:8787/mcp/setup\"}]}\n");
+
+        Result added = userDefaults(block);
+        assertEquals(0, added.exit(), added.err());
+        assertEquals("goversbx MCP entry added\n", added.out());
+        assertEquals(head + "mcp:\n  servers:\n    - name: mine\n      url: https://mcp.example.com/mcp\n"
+                + "    - name: goversbx\n      url: http://127.0.0.1:8787/mcp/setup\n", Files.readString(block));
+        assertEquals("", userDefaults(block).out());
+
+        assertEquals(2, userDefaults(flow, "--check", "--port", "9001").exit());
+        Result moved = userDefaults(flow, "--port", "9001");
+        assertEquals(0, moved.exit(), moved.err());
+        assertEquals(head + "mcp: {servers: [{name: goversbx, url: \"http://127.0.0.1:9001/mcp/setup\"}]}\n", Files.readString(flow));
+
+        Path odd = Files.writeString(dir.resolve("odd.yaml"), head + "mcp:\n  servers: nope\n");
+        Result refused = userDefaults(odd);
+        assertEquals(1, refused.exit(), refused.out());
+        assertTrue(refused.err().contains("'mcp.servers' is not a list"), refused.err());
     }
 
     @Test

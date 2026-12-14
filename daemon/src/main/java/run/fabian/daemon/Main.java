@@ -20,11 +20,11 @@ import run.fabian.daemon.networkaccess.application.NetworkAccessService;
 import run.fabian.daemon.networkaccess.application.port.RequestRepository;
 import run.fabian.daemon.networkaccess.application.port.SbxPolicyPort;
 import run.fabian.daemon.sandboxidentity.adapter.persistence.FileSandboxRegistrationStore;
-import run.fabian.daemon.sandboxidentity.adapter.sbx.SbxCliCustomSecretAdapter;
+import run.fabian.daemon.sandboxidentity.adapter.sbx.SbxCliMcpGatewayAdapter;
 import run.fabian.daemon.sandboxidentity.adapter.sbx.SbxCliSandboxListAdapter;
 import run.fabian.daemon.sandboxidentity.adapter.web.SandboxIdentityController;
 import run.fabian.daemon.sandboxidentity.application.SandboxIdentityService;
-import run.fabian.daemon.sandboxidentity.application.port.SbxCustomSecretPort;
+import run.fabian.daemon.sandboxidentity.application.port.SbxMcpGatewayPort;
 import run.fabian.daemon.sandboxidentity.application.port.SbxSandboxListPort;
 import run.fabian.daemon.sbxjson.SbxJsonCommand;
 import run.fabian.daemon.userdefaults.ConfigCommand;
@@ -41,6 +41,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 public final class Main {
@@ -61,16 +64,13 @@ public final class Main {
         }
         int sandboxApiPort = intEnv("GOVERSBX_SANDBOX_API_PORT", 8787);
         int adminPort = intEnv("GOVERSBX_ADMIN_PORT", 8788);
-        String sandboxApiBind = env("GOVERSBX_SANDBOX_API_BIND", "0.0.0.0");
+        // Only the sbx MCP gateway on the host calls this listener (epic 0006); no sandbox does.
+        String sandboxApiBind = env("GOVERSBX_SANDBOX_API_BIND", "127.0.0.1");
         String sbxBinary = env("GOVERSBX_SBX_BINARY", "sbx");
         boolean dryRun = Boolean.parseBoolean(env("GOVERSBX_SBX_DRY_RUN", "true"));
-        // The sbx proxy sees sandbox traffic to host.docker.internal as "localhost": only
-        // `set-custom --host localhost` gets substituted there (scripts/diagnose-substitution.sh).
-        String identityTargetHost = env("GOVERSBX_IDENTITY_TARGET_HOST", "localhost");
-        String identityEnvVar = env("GOVERSBX_IDENTITY_ENV_VAR", "GOVERSBX_SANDBOX_TOKEN");
-        String identityPlaceholder = env("GOVERSBX_IDENTITY_PLACEHOLDER", "goversbx-sandbox-identity-placeholder-v1");
         Pattern identitySandboxPattern = Pattern.compile(env("GOVERSBX_IDENTITY_SANDBOX_PATTERN", ".*"));
         List<String> lsFormatArgs = List.of(env("GOVERSBX_SBX_LS_FORMAT_ARGS", "--format json").split(" "));
+        int identityCleanupSeconds = intEnv("GOVERSBX_IDENTITY_CLEANUP_SECONDS", 60);
 
         RequestRepository repository = new InMemoryRequestRepository();
         SbxPolicyPort sbxPolicyPort = new SbxCliPolicyAdapter(sbxBinary, dryRun);
@@ -78,17 +78,18 @@ public final class Main {
         // daemon's own admin API (threat-model F3).
         NetworkAccessService networkAccessService = new NetworkAccessService(repository, sbxPolicyPort, adminPort);
 
-        SbxCustomSecretPort sbxCustomSecretPort = new SbxCliCustomSecretAdapter(sbxBinary, dryRun);
+        // The gateway calls from the host, so it reaches the daemon on loopback whatever the bind is.
+        SbxMcpGatewayPort sbxMcpGatewayPort = new SbxCliMcpGatewayAdapter(
+                sbxBinary, dryRun, "http://127.0.0.1:" + sandboxApiPort + "/mcp");
         SbxSandboxListPort sbxSandboxListPort = new SbxCliSandboxListAdapter(sbxBinary, lsFormatArgs);
         DaemonConfig config = DaemonConfig.load();
 
-        // Registrations outlive the daemon: the secrets they describe live in sbx, so a restart must
-        // not forget them (a sandbox would otherwise get "please retry" on its first call after one).
+        // Registrations outlive the daemon: what they describe lives in sbx, so a restart must not
+        // forget them (a sandbox would otherwise get "please retry" on its first call after one).
         FileSandboxRegistrationStore registrationStore =
                 new FileSandboxRegistrationStore(DaemonConfig.sandboxRegistrationsFile());
         SandboxIdentityService sandboxIdentityService = new SandboxIdentityService(
-                sbxCustomSecretPort, sbxSandboxListPort, registrationStore,
-                identityTargetHost, identityEnvVar, identityPlaceholder, identitySandboxPattern);
+                sbxMcpGatewayPort, sbxSandboxListPort, registrationStore, identitySandboxPattern);
         log.info("Sandbox registrations are kept in {}", registrationStore.file());
 
         // Credentials (epic 0004): GitLab tokens minted with the user's own token, attached to one
@@ -113,11 +114,23 @@ public final class Main {
         // Javalin 7: routes are registered on config.routes inside create(...), not on the instance.
         Javalin sandboxApp = Javalin.create(cfg -> {
             cfg.jetty.modifyServletContextHandler(handler ->
-                    handler.addServlet(new ServletHolder(mcp.servlet()), "/mcp/*"));
+            {
+                handler.addServlet(new ServletHolder(mcp.servlet()), "/mcp/*");
+                handler.addServlet(new ServletHolder(mcp.setupServlet()), McpContext.SETUP_ENDPOINT + "/*");
+            });
             cfg.routes.get("/api/health", ctx -> ctx.json(Map.of("status", "ok")));
         });
         sandboxApp.start(sandboxApiBind, sandboxApiPort);
-        log.info("Sandbox-facing MCP endpoint listening on {}:{}/mcp", sandboxApiBind, sandboxApiPort);
+        log.info("MCP endpoint for the sbx gateway listening on {}:{}/mcp", sandboxApiBind, sandboxApiPort);
+
+        // Registrations of sandboxes that are gone are removed from sbx: at startup, then on a timer.
+        ScheduledExecutorService identityCleanup = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "identity-cleanup");
+            thread.setDaemon(true);
+            return thread;
+        });
+        identityCleanup.scheduleWithFixedDelay(sandboxIdentityService::removeRegistrationsOfRemovedSandboxes,
+                0, identityCleanupSeconds, TimeUnit.SECONDS);
 
         AdminEventStream eventStream = new AdminEventStream(networkAccessService, credentialAccessService);
         Javalin adminApp = Javalin.create(cfg -> {
@@ -148,6 +161,7 @@ public final class Main {
         }
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            identityCleanup.shutdownNow();
             credentialAccessService.stop();
             mcp.close();
             sandboxApp.stop();

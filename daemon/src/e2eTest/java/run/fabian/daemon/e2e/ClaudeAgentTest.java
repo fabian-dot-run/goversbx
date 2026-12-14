@@ -24,8 +24,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * Real Claude Code (`claude -p`) in the kit sandbox, asked to curl a blocked host WITHOUT any mention
  * of goversbx: it must reach for the tool on its own (on a real host it once followed the sandbox's
- * "ask the user to run sbx policy approval" text instead). Needs Claude credentials inside the
- * sandbox, so it only runs with GOVERSBX_E2E_AGENTS=claude.
+ * "ask the user to run sbx policy approval" text instead). The tools reach Claude through sbx's own
+ * `mcp-gateway` server (epic 0006), hence the allowed-tools prefix. Needs Claude credentials inside
+ * the sandbox, so it only runs with GOVERSBX_E2E_AGENTS=claude.
  */
 @Order(7)
 @Tag("agent")
@@ -40,12 +41,14 @@ class ClaudeAgentTest {
         String host = env.config.denyHost;              // the denial earlier left no policy behind
         assertNotEquals("200", env.a.httpStatus(host), host + " is already reachable - pick a blocked host with GOVERSBX_E2E_DENY_HOST");
 
+        // The launcher registers a sandbox before the agent starts; here the fixture does.
+        env.a.ensureServed();
         String prompt = "curl https://" + host + " and tell me the final HTTP status code.";
         Path output = env.config.runDir.resolve("claude.txt");
         String cd = env.a.workspace == null ? "" : "cd '" + env.a.workspace + "' 2>/dev/null; ";
         CompletableFuture<Sbx.Result> claude = CompletableFuture.supplyAsync(() -> env.a.bash(Map.of("PROMPT", prompt),
                 env.config.agentTimeout.plusSeconds(30),
-                cd + "claude -p \"$PROMPT\" --allowedTools \"Bash\" \"mcp__goversbx-network\" \"Skill\" < /dev/null 2>&1"));
+                cd + "claude -p \"$PROMPT\" --allowedTools \"Bash\" \"mcp__mcp-gateway\" \"Skill\" < /dev/null 2>&1"));
 
         boolean approved = false;
         long deadline = System.nanoTime() + env.config.agentTimeout.toNanos();

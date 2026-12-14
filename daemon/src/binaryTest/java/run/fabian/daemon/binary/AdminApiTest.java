@@ -129,7 +129,7 @@ class AdminApiTest {
         var response = daemon.postJson(daemon.admin("/api/sandboxes/api-register/register"), "");
         assertEquals(200, response.statusCode(), response.body());
         assertNotNull(DaemonProcess.parse(response.body()));
-        assertTrue(daemon.sbx.calls().stream().anyMatch(c -> c.startsWith("secret set-custom --sandbox api-register ")),
+        assertTrue(daemon.sbx.calls().stream().anyMatch(c -> c.equals("mcp load goversbx-api-register --sandbox api-register --no-input")),
                 daemon.sbx.calls().toString());
     }
 

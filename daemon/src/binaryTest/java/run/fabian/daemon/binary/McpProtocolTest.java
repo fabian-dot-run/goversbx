@@ -156,8 +156,9 @@ class McpProtocolTest {
         String text = Mcp.text(daemon.mcp(DaemonProcess.PLACEHOLDER).initialize()
                 .callTool("request_network_access", Mcp.args("host", "p.example", "reason", "r")));
         assertTrue(text.contains("registering it now"), text);
+        daemon.awaitSbxQuiet();
         assertTrue(daemon.sbx.calls().contains("ls --format json --no-input"), daemon.sbx.calls().toString());
-        assertTrue(daemon.sbx.calls().stream().anyMatch(c -> c.startsWith("secret set-custom --sandbox proto-registered ")),
+        assertTrue(daemon.sbx.calls().stream().anyMatch(c -> c.equals("mcp load goversbx-proto-registered --sandbox proto-registered --no-input")),
                 daemon.sbx.calls().toString());
     }
 

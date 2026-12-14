@@ -19,15 +19,15 @@ import java.util.Optional;
  * GOVERSBX_E2E_SBX                   sbx binary (default: `sbx` on PATH)
  * GOVERSBX_E2E_SANDBOX_PREFIX        name prefix of the throwaway sandboxes (default goversbx-e2e-&lt;timestamp&gt;);
  *                                    the daemon only registers sandboxes under this prefix
- * GOVERSBX_E2E_DAEMON_HOST           how a sandbox reaches the daemon (default host.docker.internal)
- * GOVERSBX_E2E_IDENTITY_TARGET_HOST  `sbx secret set-custom --host` - how the sbx proxy sees that traffic (default localhost)
- * GOVERSBX_E2E_SANDBOX_API_PORT      daemon sandbox-facing port (default: a free port; the kit gets --kit-arg daemonPort)
+ * GOVERSBX_E2E_SANDBOX_API_PORT      port of the daemon's MCP listener on 127.0.0.1, called by the sbx MCP gateway
+ *                                    (default: a free port)
  * GOVERSBX_E2E_ADMIN_PORT            daemon admin port (default: a free loopback port)
  * GOVERSBX_E2E_TARGET_HOST           host the approval flow asks for; must be blocked beforehand (default example.org)
  * GOVERSBX_E2E_DENY_HOST             host the deny flow / the real agent asks for; must be blocked beforehand (default example.net)
  * GOVERSBX_E2E_WORKSPACE             workspace for the first sandbox: a path, or `none` for a workspace-less sandbox
  *                                    (default: a fresh dir under the run dir; falls back to `none` if sbx denies the mount)
- * GOVERSBX_E2E_KEEP                  1 = keep sandboxes, secrets and the daemon's state dir at the end (debugging)
+ * GOVERSBX_E2E_KEEP                  1 = keep sandboxes, MCP registrations, secrets and the daemon's state dir at the end
+ *                                    (debugging; the registrations point at a daemon that is stopped by then)
  * GOVERSBX_E2E_AGENTS                comma-separated real agents to drive (`claude`, `agy`); default none - those tests are skipped
  * GOVERSBX_E2E_AGENT_TIMEOUT         seconds to wait for a real agent run (default 300)
  * GOVERSBX_E2E_AGY_AGENT             agent name `sbx create` takes for the official Antigravity workload (default antigravity;
@@ -41,7 +41,8 @@ import java.util.Optional;
  */
 final class E2eConfig {
 
-    static final String PLACEHOLDER = "goversbx-sandbox-identity-placeholder-v1";
+    /** Name of the shared anchor registration `goversbx setup` declares (epic 0006, P3). */
+    static final String ANCHOR = "goversbx";
     static final String ADMIN_TOKEN = "goversbx-e2e-admin-token";
 
     final Path sbxBinary;
@@ -50,8 +51,12 @@ final class E2eConfig {
     final Path runDir;
     final String runId;
     final String sandboxPrefix;
-    final String daemonHost;
-    final String identityTargetHost;
+    /**
+     * The anchor registration this run's static sandboxes are created with. {@link #ANCHOR}, unless
+     * the machine already has one of that name (a host where `goversbx setup` ran): that one is the
+     * user's and is left alone, and {@link E2eEnvironment} switches to a name of this run.
+     */
+    volatile String anchor = ANCHOR;
     final int sandboxApiPort;
     final int adminPort;
     final String targetHost;
@@ -73,8 +78,6 @@ final class E2eConfig {
         runId = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss", Locale.ROOT));
         runDir = Path.of(property("goversbx.e2e.runDir")).resolve(runId);
         sandboxPrefix = env("GOVERSBX_E2E_SANDBOX_PREFIX").orElse("goversbx-e2e-" + runId);
-        daemonHost = env("GOVERSBX_E2E_DAEMON_HOST").orElse("host.docker.internal");
-        identityTargetHost = env("GOVERSBX_E2E_IDENTITY_TARGET_HOST").orElse("localhost");
         sandboxApiPort = env("GOVERSBX_E2E_SANDBOX_API_PORT").map(Integer::parseInt).orElseGet(E2eConfig::freePort);
         adminPort = env("GOVERSBX_E2E_ADMIN_PORT").map(Integer::parseInt).orElseGet(E2eConfig::freePort);
         targetHost = env("GOVERSBX_E2E_TARGET_HOST").orElse("example.org");
@@ -103,8 +106,27 @@ final class E2eConfig {
         return kitsDir.resolve("goversbx");
     }
 
+    /** The daemon's MCP listener as the sbx MCP gateway on the host reaches it; no sandbox calls it. */
+    String daemonUrl() {
+        return "http://127.0.0.1:" + sandboxApiPort;
+    }
+
+    /** What the anchor registration points at. */
+    String setupEndpoint() {
+        return daemonUrl() + "/mcp/setup";
+    }
+
+    /** The registration the daemon makes for a sandbox ({@code goversbx-<sandbox>}). */
+    static String registrationOf(String sandbox) {
+        return "goversbx-" + sandbox;
+    }
+
+    /**
+     * Where the pre-0.8 kit pointed the agents. No sandbox calls the daemon any more (P5); only the
+     * check that this address is NOT reachable from a sandbox uses it (ClaudeKitTest).
+     */
     String daemonUrlFromSandbox() {
-        return "http://" + daemonHost + ":" + sandboxApiPort;
+        return "http://host.docker.internal:" + sandboxApiPort;
     }
 
     /** Java regex for GOVERSBX_IDENTITY_SANDBOX_PATTERN: only this run's sandboxes get registered. */
@@ -158,8 +180,8 @@ final class E2eConfig {
     @Override
     public String toString() {
         return "sbx=" + sbxBinary + " jar=" + daemonJar + " kits=" + kitsDir + " runDir=" + runDir
-                + " prefix=" + sandboxPrefix + " daemon=" + daemonUrlFromSandbox() + " admin=127.0.0.1:" + adminPort
-                + " identityTargetHost=" + identityTargetHost + " target=" + targetHost + " deny=" + denyHost
+                + " prefix=" + sandboxPrefix + " daemon=" + daemonUrl() + " admin=127.0.0.1:" + adminPort
+                + " target=" + targetHost + " deny=" + denyHost
                 + " workspace=" + (workspace == null ? "none" : workspace) + " keep=" + keep + " agents=" + agents
                 + " agyAgent=" + agyAgent;
     }

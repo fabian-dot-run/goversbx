@@ -228,3 +228,20 @@ ul.permissions li.held .description {
   font: inherit;
   font-weight: normal;
 }
+
+.problems {
+  border: 1px solid #cf222e;
+  background: #ffebe9;
+  border-radius: 6px;
+  padding: 0.2rem 1rem 0.6rem;
+  margin: 1rem 0;
+}
+
+.problems h2 {
+  font-size: 1rem;
+  color: #82071e;
+}
+
+.problems li {
+  margin: 0.4rem 0;
+}

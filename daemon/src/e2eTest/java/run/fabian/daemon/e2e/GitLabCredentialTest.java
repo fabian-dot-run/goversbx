@@ -55,6 +55,7 @@ class GitLabCredentialTest {
         System.out.println("    git clone without a grant: " + denied.output().strip());
 
         // 1. read_project -> pending -> approve -> GitLab API answers 200 with the placeholder.
+        sandbox.ensureServed();              // identity: the sandbox's own gateway registration (epic 0006)
         requestAndApprove(sandbox, daemon, project, "read_project", null);
         JsonNode generation1 = awaitCredential(daemon, sandbox, c -> c.path("generation").asInt() == 1);
         String host = generation1.path("instanceHost").asText("gitlab.com");

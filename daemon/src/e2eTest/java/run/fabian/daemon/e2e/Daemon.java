@@ -20,15 +20,19 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * The real daemon jar, started for real ({@code GOVERSBX_SBX_DRY_RUN=false}) against the real sbx,
- * with its sandbox-facing listener on all interfaces so sandboxes reach it via
- * {@code host.docker.internal}. Registration is limited to this run's sandboxes
- * ({@code GOVERSBX_IDENTITY_SANDBOX_PATTERN}) so the machine's other sandboxes are left alone.
+ * The real daemon jar, started for real ({@code GOVERSBX_SBX_DRY_RUN=false}) against the real sbx.
+ * Its MCP listener is on {@code 127.0.0.1} only (the daemon's default, set here explicitly): the
+ * sbx MCP gateway on the host is its only caller, no sandbox reaches it. Reactive registration is
+ * limited to this run's sandboxes ({@code GOVERSBX_IDENTITY_SANDBOX_PATTERN}) so the machine's other
+ * sandboxes are left alone, and registrations of removed sandboxes are cleaned up on a short tick.
  * The admin API is driven over loopback with a fixed token, like {@code goversbx dashboard} would.
  */
 final class Daemon implements AutoCloseable {
 
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+
+    /** The daemon's tick for removing the registrations of sandboxes that are gone (default 60). */
+    static final int CLEANUP_SECONDS = 5;
 
     final E2eConfig config;
     final Path stateDir;
@@ -46,23 +50,36 @@ final class Daemon implements AutoCloseable {
     static Daemon start(E2eConfig config, Path stateDir, Path log) {
         try {
             Files.createDirectories(stateDir);
-            Path configHome = Files.createDirectories(config.runDir.resolve("xdg-config"));
-            List<String> command = List.of(javaBinary(), "-jar", config.daemonJar.toString());
+            // A copy, taken once per run, as the launcher does: a build that rewrites the jar while
+            // the suite runs (seen: NoClassDefFoundError, HTTP 500 from the admin API) must not reach it.
+            Path jar = config.runDir.resolve("goversbx-daemon.jar");
+            if (!Files.exists(jar)) {
+                Files.createDirectories(config.runDir);
+                Files.copy(config.daemonJar, jar);
+            }
+            List<String> command = List.of(javaBinary(), "-jar", jar.toString());
             ProcessBuilder builder = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
             Map<String, String> env = builder.environment();
             env.put("GOVERSBX_SBX_DRY_RUN", "false");
             env.put("GOVERSBX_SBX_BINARY", config.sbxBinary.toString());
-            env.put("GOVERSBX_IDENTITY_TARGET_HOST", config.identityTargetHost);
             env.put("GOVERSBX_IDENTITY_SANDBOX_PATTERN", config.identityPattern());
             env.put("GOVERSBX_SANDBOX_API_PORT", Integer.toString(config.sandboxApiPort));
-            env.put("GOVERSBX_SANDBOX_API_BIND", "0.0.0.0");
+            env.put("GOVERSBX_SANDBOX_API_BIND", "127.0.0.1");
+            env.put("GOVERSBX_IDENTITY_CLEANUP_SECONDS", Integer.toString(CLEANUP_SECONDS));
             env.put("GOVERSBX_ADMIN_PORT", Integer.toString(config.adminPort));
             env.put("GOVERSBX_ADMIN_TOKEN", E2eConfig.ADMIN_TOKEN);
             env.put("GOVERSBX_AUTO_OPEN_DASHBOARD", "false");
             env.put("GOVERSBX_STATE_DIR", stateDir.toString());
-            env.put("XDG_CONFIG_HOME", configHome.toString());
+            // No XDG_CONFIG_HOME of its own for the daemon (it had one up to 0.7): the daemon's sbx
+            // children inherit it, and on a machine without a keychain `sbx secret set` stores the
+            // header secret under $XDG_CONFIG_HOME/com.docker.sandboxes - where sandboxd, started with
+            // the user's real environment, never looks ("no value is stored for this header
+            // placeholder" at `sbx mcp load`, although `secret set` said "Saved"). So the daemon reads
+            // the machine's own ~/.config/goversbx (config.properties, gitlab.properties); what matters
+            // for the suite is set through the environment above.
+            env.remove("XDG_CONFIG_HOME");
             // The daemon itself must talk to loopback/sbx only; a proxied JVM inside a dev sandbox
             // must not send its own admin calls through the sandbox proxy.
             env.remove("JAVA_TOOL_OPTIONS");
@@ -107,6 +124,45 @@ final class Daemon implements AutoCloseable {
         }
     }
 
+    /**
+     * What the sbx 0.55.0 gateway does first with every registration: {@code initialize}, then the
+     * listening stream ({@code GET} with the session id), and nothing else before that GET has
+     * answered with response headers (a stream, or 405). A daemon that accepts the GET but sends no
+     * bytes makes `sbx create --static-mcp`, `sbx mcp load` and `sbx exec` hang, so this fails the
+     * run in seconds instead - from the host, like the gateway, on both endpoints.
+     */
+    void assertGatewayCanOpenItsListeningStream() {
+        for (String endpoint : new String[] {"/mcp/setup", "/mcp"}) {
+            URI uri = URI.create(config.daemonUrl() + endpoint);
+            HttpResponse<String> initialized = send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"
+                            + "\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"roots\":{\"listChanged\":true},\"elicitation\":{\"form\":{}}},"
+                            + "\"clientInfo\":{\"name\":\"docker-sbx\",\"version\":\"0.1.0\"}}}")).build());
+            String session = initialized.headers().firstValue("mcp-session-id").orElse(null);
+            if (initialized.statusCode() != 200 || session == null) {
+                fail("initialize on " + uri + " -> " + initialized.statusCode() + " without a session id: " + initialized.body());
+            }
+            HttpRequest stream = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5))
+                    .header("Accept", "text/event-stream").header("Mcp-Protocol-Version", "2025-11-25")
+                    .header("Mcp-Session-Id", session).GET().build();
+            try {
+                // The headers are all that is asked for: the body of a real stream stays open.
+                int status = HTTP.send(stream, HttpResponse.BodyHandlers.ofInputStream()).statusCode();
+                System.out.println("    GET " + uri + " (listening stream) answered " + status);
+            } catch (java.net.http.HttpTimeoutException e) {
+                fail("DAEMON BUG: GET " + uri + " with a valid Mcp-Session-Id sent no response headers within 5s. The sbx 0.55.0 "
+                        + "MCP gateway opens this stream right after initialize and waits for the headers, so with this daemon "
+                        + "`sbx create --static-mcp`, `sbx mcp load` and `sbx exec` hang. Nothing in the suite can pass.");
+            } catch (IOException e) {
+                throw new UncheckedIOException("GET " + uri, e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
     URI admin(String path) {
         return URI.create("http://127.0.0.1:" + config.adminPort + path);
     }
@@ -117,7 +173,7 @@ final class Daemon implements AutoCloseable {
     }
 
     HttpResponse<String> postJson(String path, String body) {
-        return send(HttpRequest.newBuilder(admin(path)).timeout(Duration.ofSeconds(60))
+        return send(HttpRequest.newBuilder(admin(path)).timeout(Duration.ofSeconds(120))
                 .header("Content-Type", "application/json")
                 .header("Authorization", "Bearer " + E2eConfig.ADMIN_TOKEN)
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build());
@@ -155,8 +211,8 @@ final class Daemon implements AutoCloseable {
             }
             sleep(500);
         }
-        return fail("no pending request for " + host + " within " + timeout + " - most likely the placeholder header "
-                + "is not being substituted (check `sbx secret ls --sandbox <name>`). Requests seen: " + requests()
+        return fail("no pending request for " + host + " within " + timeout + " - most likely the call did not arrive "
+                + "through the sandbox's own gateway registration (check `sbx mcp ls`, `sbx inspect <name>`). Requests seen: " + requests()
                 + "\nDaemon log tail:\n" + logTail(40));
     }
 
@@ -177,6 +233,15 @@ final class Daemon implements AutoCloseable {
 
     JsonNode deny(String requestId) {
         return decide(requestId, "deny");
+    }
+
+    /** GET /api/sandboxes/problems: what the human has to fix before a sandbox is served. */
+    JsonNode sandboxProblems() {
+        HttpResponse<String> response = get("/api/sandboxes/problems");
+        if (response.statusCode() != 200) {
+            fail("GET /api/sandboxes/problems -> " + response.statusCode() + ": " + response.body());
+        }
+        return parse(response.body());
     }
 
     /** POST /api/credential-requests/{id}/approve; {@code expiresAt} null = the daemon's default. */
@@ -227,6 +292,30 @@ final class Daemon implements AutoCloseable {
 
     boolean logContains(String needle) {
         return log().contains(needle);
+    }
+
+    /** Command lines of the sbx processes the daemon started and that are still running. */
+    List<String> runningSbxCommands() {
+        return process.descendants().map(child -> child.info().commandLine().orElse("")).filter(line -> !line.isBlank()).toList();
+    }
+
+    /** Kills what the daemon is still waiting for (it runs sbx without a timeout); returns the command lines. */
+    List<String> killRunningSbxCommands() {
+        List<String> killed = new ArrayList<>();
+        process.descendants().forEach(child -> {
+            killed.add(child.info().commandLine().orElse("pid " + child.pid()));
+            child.destroy();
+        });
+        return killed;
+    }
+
+    /** POST /api/sandboxes/{name}/register - what the launcher does right after `sbx env create`. */
+    JsonNode register(String sandbox) {
+        HttpResponse<String> response = postJson("/api/sandboxes/" + sandbox + "/register", "");
+        if (response.statusCode() != 200) {
+            fail("register " + sandbox + " -> " + response.statusCode() + ": " + response.body());
+        }
+        return parse(response.body());
     }
 
     boolean isAlive() {

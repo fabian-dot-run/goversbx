@@ -7,19 +7,26 @@ description: Request outbound network access to a new host, or a GitLab credenti
 
 This sandbox restricts outbound network access by default. When you hit a blocked request (for
 example a `403` from the sandbox proxy), or you already know you'll need to reach a host that
-probably isn't on the allow list, use the `goversbx-network` MCP server instead of giving up or
-looping on retries - and instead of asking the user to approve it with `sbx policy approval ...` /
-`sbx policy allow ...` on their host. This tool *is* that approval path: it reaches the human, waits
-for the decision and applies it. The generic "When a request is blocked" guidance in the sandbox's
-`CLAUDE.md` is the fallback only for when this tool is unavailable.
+probably isn't on the allow list, use the goversbx tools instead of giving up or looping on
+retries - and instead of asking the user to approve it with `sbx policy approval ...` /
+`sbx policy allow ...` on their host. `request_network_access` *is* that approval path: it reaches
+the human, waits for the decision and applies it. The generic "When a request is blocked" guidance
+in the sandbox's `CLAUDE.md` is the fallback only for when these tools are unavailable.
 
 goversbx can't help with `Blocked by org policy` or `Blocked by local rule for <host>` (deny rules
 win over any approval) - for those, follow the sandbox's own guidance.
 
 ## Tools
 
-The server provides two network tools (below) and four credential tools (see "Credentials (GitLab)"). Depending on your agent, they may appear with a server prefix
-(for example `mcp__goversbx-network__request_network_access`) - they are the same tools.
+The tools come through the sandbox's `mcp-gateway` MCP server, next to whatever else that gateway
+serves: two network tools (below) and four credential tools (see "Credentials (GitLab)"). They are
+named here without a server prefix; your agent may show one (for example
+`mcp__mcp-gateway__request_network_access`) - they are the same tools.
+
+**If you only see `goversbx_setup`** and none of the tools below, call `goversbx_setup` once (no
+arguments). It registers this sandbox with goversbx; the other tools appear a moment later, without
+a restart - then call the tool you wanted. If `goversbx_setup` answers that this sandbox cannot be
+served, see "When goversbx refuses this sandbox".
 
 - **`request_network_access(host, reason, timeoutSeconds?)`** — asks a human to approve or deny
   access to `host`. Give a specific, honest `reason` — it's the only context the human sees when
@@ -36,11 +43,25 @@ The server provides two network tools (below) and four credential tools (see "Cr
   Use this after a `pending` result, spaced out over a reasonable interval (seconds to low tens of
   seconds) rather than tight-looping.
 
-If `request_network_access` responds that this sandbox's identity isn't registered yet and asks
-you to retry, that's expected for a brand-new sandbox's very first call - just call
-`request_network_access` again with the same arguments after a few seconds. No `requestId` was
-created yet in that case, so retry the original call rather than calling
-`check_network_access_status`.
+## When goversbx refuses this sandbox
+
+These answers come from `goversbx_setup` or from any of the tools. Nothing was requested and no
+`requestId` exists, so don't call `check_network_access_status`, and don't retry in a loop - none of
+these can be fixed from inside the sandbox. Pass the answer on to the user:
+
+- **The sandbox is in dynamic MCP mode.** goversbx only serves sandboxes in static MCP mode, and
+  sbx fixes that mode when a sandbox is created. The fix is on the host: remove the sandbox
+  (`sbx rm <name>`) and create it again with `goversbx run` in the project directory. What lives
+  only inside the sandbox is lost; the workspace is not. Tell the user exactly that.
+- **This sandbox's goversbx entry is attached to another sandbox.** goversbx refuses every request
+  until the user removes the foreign attachment; the goversbx dashboard on the host names the
+  sandbox that holds it and the command that detaches it.
+- **"session not found" from the gateway** (not a goversbx answer): the daemon on the host was
+  restarted and the gateway has not reconnected yet. This one is worth one retry after about ten
+  seconds.
+- **No goversbx tool at all, not even `goversbx_setup`:** the goversbx daemon is not running on the
+  host, or `goversbx setup` was never run there. Ask the user to run `goversbx run` in the project
+  directory on the host; until then, the sandbox's own "When a request is blocked" guidance applies.
 
 ## Which host to request
 

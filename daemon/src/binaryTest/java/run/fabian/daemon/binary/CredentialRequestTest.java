@@ -366,9 +366,8 @@ class CredentialRequestTest {
             assertEquals(parse("[{\"access\":\"selected_memberships\",\"permissions\":[\"read_project\"],\"project_ids\":[42]}]"),
                     gitlab.mints().get(1).path("granular_scopes"), "nothing merged into the new token");
             assertEquals(List.of(oldToken), gitlab.revoked(), "revoked once");
-            // The old incarnation's token still resolves to it - and it holds nothing.
-            assertEquals("This sandbox holds no credentials. Request one with request_credential.",
-                    Mcp.text(first.callTool("list_credentials", Map.of())));
+            // The old incarnation's token is no identity any more: the new registration replaced it.
+            assertTrue(Mcp.text(first.callTool("list_credentials", Map.of())).contains("registering it now"));
         }
     }
 

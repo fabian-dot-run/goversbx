@@ -18,9 +18,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What `goversbx run` does between creating a sandbox and attaching: the sandbox is registered
- * through the admin endpoint BEFORE it ever ran a command (pre-warming), and its first MCP call must
- * then resolve to its own name without "please retry". Then the real launcher on `sbx env` (spec
- * 0003 slice 3): user defaults, scaffold, create, register.
+ * through the admin endpoint BEFORE it ever ran a command, so its gateway registration is loaded
+ * before the agent starts and its first MCP call resolves to its own name - no goversbx_setup round.
+ * Then the real launcher on `sbx env` (spec 0003 slice 3; spec 0006 slice 1, P3/P7): user defaults
+ * with the anchor, scaffold, create (static because of the anchor), register; and what it says to a
+ * sandbox in dynamic MCP mode.
  */
 @Order(5)
 @ExtendWith(E2eSuite.class)
@@ -31,7 +33,7 @@ class LauncherSequenceTest {
     private final E2eEnvironment env = E2eEnvironment.get();
 
     @Test
-    void aSecretSetRightAfterCreateIsSubstitutedOnTheFirstCall() {
+    void aSandboxRegisteredRightAfterCreateIsServedOnItsFirstCall() {
         String name = env.config.sandboxPrefix + "-c";
         StringBuilder createOutput = new StringBuilder();
         Sandbox c = Sandbox.createWithoutStart(env.config, env.sbx, name, "claude", env.config.kit(), null, createOutput);
@@ -41,15 +43,14 @@ class LauncherSequenceTest {
 
             HttpResponse<String> registered = env.daemon().postJson("/api/sandboxes/" + name + "/register", "");
             assertEquals(200, registered.statusCode(), registered.body());
-            assertTrue(registered.body().contains("\"applied\":true"), "set-custom on a never-started sandbox failed: " + registered.body());
+            assertTrue(registered.body().contains("\"applied\":true"), "registering a sandbox that never ran a command failed: " + registered.body());
+            assertTrue(env.sbx.mcpServers(name).contains(E2eConfig.registrationOf(name)), "the registration is not attached to " + name);
 
             ToolResult first = c.requestAccess(PROBE_HOST, 1);
-            assertFalse(first.says("registering it now"),
-                    "QUESTION 4 = NO: the secret set before the sandbox first ran was not substituted - the launcher must "
-                            + "register after attach instead. Answer: " + first);
+            assertFalse(first.says("registering it now"), "the registration made before the sandbox first ran did not hold: " + first);
             assertTrue(first.says("Still pending"), first.toString());
             assertEquals(name, env.daemon().awaitPending(PROBE_HOST, Duration.ofSeconds(20)).path("sandboxName").asText());
-            System.out.println("    QUESTION 4 = YES: registered while '" + status + "', substituted on the first call");
+            System.out.println("    registered while '" + status + "', served on the first call");
             env.deny(env.daemon().awaitPending(PROBE_HOST, Duration.ofSeconds(5)).path("id").asText());
         } finally {
             c.remove();
@@ -57,35 +58,47 @@ class LauncherSequenceTest {
     }
 
     /**
-     * The real launcher against the real sbx and this suite's daemon (spec 0003 slice 3, S23): in an
-     * empty project directory `goversbx run` writes the scaffold, creates the sandbox through
-     * `sbx env` with the goversbx kit from the user defaults, and registers it before the agent runs.
+     * The real launcher against the real sbx and this suite's daemon (spec 0003 slice 3, S23; spec
+     * 0006 slice 1, S10): in an empty project directory `goversbx run` writes the scaffold, creates
+     * the sandbox through `sbx env` with the goversbx kit and the anchor from the user defaults - which
+     * makes it static - and registers it before the agent runs.
      */
     @Test
-    void goversbxRunInAnEmptyDirectoryCreatesARegisteredSandboxWithTheKit() throws Exception {
+    void goversbxRunInAnEmptyDirectoryCreatesAStaticRegisteredSandboxWithTheKit() throws Exception {
+        assumeTheAnchorIsThisRuns();
         String name = env.config.sandboxPrefix + "-d";
         Path ws = Files.createDirectories(env.config.runDir.resolve("project-d"));
         try (UserDefaults ignored = UserDefaults.setAside(env.config.runDir)) {
             Launch setup = launch(ws, "setup", "--agent", "claude");
             assertEquals(0, setup.exit, setup.out);
             String defaults = Files.readString(UserDefaults.FILE);
-            assertTrue(defaults.contains("source: " + env.config.kit()) && defaults.contains("\"" + env.config.sandboxApiPort + "\""),
-                    "goversbx setup did not write the kit entry and the daemon port:\n" + defaults);
+            assertTrue(defaults.contains("source: " + env.config.kit()), "goversbx setup did not write the kit entry:\n" + defaults);
+            assertTrue(defaults.contains("name: " + E2eConfig.ANCHOR) && defaults.contains("url: " + env.config.setupEndpoint()),
+                    "goversbx setup did not write the anchor (mcp.servers entry " + E2eConfig.ANCHOR + " -> " + env.config.setupEndpoint() + "):\n" + defaults);
+            assertFalse(defaults.contains("daemonPort"), "goversbx setup still writes the daemonPort kit arg:\n" + defaults);
 
             Launch run = launch(ws, "run", "--name", name, "--force");
             Sandbox d = Sandbox.existing(env.config, env.sbx, name, "claude", env.config.kit(), ws);
             try {
                 assertEquals(0, run.exit, run.out);
                 assertFalse(run.out.contains("WARNING"), run.out);
+                assertFalse(run.out.contains("did not register"), run.out);
                 assertTrue(run.out.contains("wrote sbxenv.yaml"), run.out);
                 assertEquals("schemaVersion: \"1\"\nworkspace: .", Files.readString(ws.resolve("sbxenv.yaml")).lines().limit(2).reduce((a, b) -> a + "\n" + b).orElse(""));
                 assertTrue(run.out.contains("attach skipped: env run --name " + name), "the launcher did not attach to " + name + ":\n" + run.out);
                 assertTrue(env.sbx.sandbox(name).isPresent(), "no sandbox " + name + " after goversbx run:\n" + run.out);
 
+                // The anchor came from ~/.sbxenv.yaml alone and made the sandbox static (E8); the
+                // launcher's registration is attached next to it before the agent ever ran.
+                assertEquals("static", env.sbx.mcpMode(name), "a sandbox created by goversbx run is not in static MCP mode");
+                java.util.List<String> servers = env.sbx.mcpServers(name);
+                assertTrue(servers.contains(E2eConfig.ANCHOR) && servers.contains(E2eConfig.registrationOf(name)),
+                        "the anchor and the sandbox's own registration should be attached after goversbx run: " + servers);
+
                 // The kit came from ~/.sbxenv.yaml alone - the project file names no kit.
                 assertTrue(d.fileExists("/home/agent/.claude/skills/goversbx-network-access/SKILL.md"), "the goversbx skill is missing in " + name);
-                assertTrue(d.readFile("/home/agent/.claude.json").contains(env.config.daemonUrlFromSandbox() + "/mcp"),
-                        "goversbx-network is not registered with the daemon port from the user defaults");
+                assertFalse(d.readFile("/home/agent/.claude.json").contains("goversbx-network"),
+                        "the kit still writes a goversbx-network entry into Claude's config");
                 // The scaffold's `workspace: .` mounted the project: the sandbox sees the file the launcher wrote.
                 assertTrue(d.sh("ls '" + ws + "'").output().contains("sbxenv.yaml"), "the project directory is not mounted in " + name);
 
@@ -101,6 +114,7 @@ class LauncherSequenceTest {
                 Launch again = launch(ws, "run", "--name", name, "--force");
                 assertEquals(0, again.exit, again.out);
                 assertTrue(again.out.contains("attach skipped: env run --name " + name), again.out);
+                assertFalse(again.out.contains("dynamic MCP mode"), again.out);
             } finally {
                 d.remove();
             }
@@ -110,6 +124,7 @@ class LauncherSequenceTest {
     /** S24: what the project declares and what the user defaults bring end up in one sandbox. */
     @Test
     void aProjectsOwnEnvironmentFileComposesWithTheUserDefaults() throws Exception {
+        assumeTheAnchorIsThisRuns();
         String name = env.config.sandboxPrefix + "-e";
         Path ws = Files.createDirectories(env.config.runDir.resolve("project-e"));
         String projectFile = "schemaVersion: \"1\"\nname: " + name + "\nworkspace: .\nenv:\n  GOVERSBX_E2E_MARK: from-project\n";
@@ -125,10 +140,51 @@ class LauncherSequenceTest {
                 assertTrue(run.out.contains("attach skipped: env run"), run.out);
                 assertEquals("from-project", e.sh("echo \"$GOVERSBX_E2E_MARK\"").lastLine(), "the project's env entry is missing");
                 assertTrue(e.fileExists("/home/agent/.claude/skills/goversbx-network-access/SKILL.md"), "the goversbx kit is missing in " + name);
+                assertEquals("static", env.sbx.mcpMode(name), "the anchor from the user defaults did not make " + name + " static");
             } finally {
                 e.remove();
             }
         }
+    }
+
+    /**
+     * P7: a sandbox that exists already in dynamic MCP mode (a plain `sbx create`, or one from before
+     * `goversbx setup` wrote the anchor) cannot be served. `goversbx run` says so, says how to
+     * recreate it, registers nothing - and still attaches, so the user can get things out of it.
+     */
+    @Test
+    void goversbxRunTellsTheUserThatAnExistingDynamicSandboxMustBeRecreated() throws Exception {
+        assumeTheAnchorIsThisRuns();
+        String name = env.config.sandboxPrefix + "-f";
+        Path ws = Files.createDirectories(env.config.runDir.resolve("project-f"));
+        Sbx.Result created = env.sbx.run(Duration.ofMinutes(15), java.util.List.of("create", "--no-progress", "--name", name, "claude", ws.toString()));
+        Sandbox f = Sandbox.existing(env.config, env.sbx, name, "claude", env.config.kit(), ws);
+        try (UserDefaults ignored = UserDefaults.setAside(env.config.runDir)) {
+            assertTrue(created.ok(), "sbx create " + name + " (plain, dynamic) failed:\n" + created.output());
+            assertEquals("dynamic", env.sbx.mcpMode(name));
+            assertEquals(0, launch(ws, "setup", "--agent", "claude").exit);
+
+            Launch run = launch(ws, "run", "--name", name, "--force");
+            assertEquals(0, run.exit, run.out);
+            assertTrue(run.out.contains(name + " is in dynamic MCP mode"), "goversbx run did not say that " + name + " is dynamic:\n" + run.out);
+            assertTrue(run.out.contains("sbx rm " + name) && run.out.contains("goversbx run"), "goversbx run did not say how to recreate " + name + ":\n" + run.out);
+            assertTrue(run.out.contains("attach skipped: env run --name " + name), "goversbx run did not attach to the dynamic sandbox all the same:\n" + run.out);
+            assertFalse(env.sbx.mcpRegistrations().contains(E2eConfig.registrationOf(name)), "a registration was made for a dynamic sandbox");
+            assertEquals("dynamic", env.sbx.mcpMode(name));
+        } finally {
+            f.remove();
+        }
+    }
+
+    /**
+     * `goversbx setup` declares the anchor as `goversbx`, and `sbx env create` registers what the
+     * user defaults declare under that name. On a machine whose own `goversbx` registration was left
+     * alone (see {@link E2eEnvironment}), the launcher would point it at this suite's daemon.
+     */
+    private void assumeTheAnchorIsThisRuns() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(env.config.anchor.equals(E2eConfig.ANCHOR),
+                "this machine has its own '" + E2eConfig.ANCHOR + "' MCP registration: the launcher tests would re-point it - "
+                        + "run them where goversbx is not set up (or after `sbx mcp rm goversbx`)");
     }
 
     private record Launch(int exit, String out) {

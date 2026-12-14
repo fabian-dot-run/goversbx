@@ -12,25 +12,31 @@ import java.util.concurrent.CompletableFuture;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * One throwaway sandbox created with a goversbx kit. Everything the agent side does in the suite
- * goes through here and runs INSIDE the sandbox via {@code sbx exec} - so through the sbx proxy,
- * carrying the hardcoded placeholder header, exactly the path a real agent's MCP client takes.
+ * One throwaway sandbox. Everything the agent side does in the suite goes through here and runs
+ * INSIDE the sandbox via {@code sbx exec}: MCP calls go to the sandbox's sbx MCP gateway
+ * ({@code $MCP_GATEWAY_URL}), exactly the endpoint a real agent's {@code mcp-gateway} server entry
+ * points at. The gateway calls the daemon from the host and adds the identity header there
+ * (epic 0006); nothing in here knows a token or the daemon's address.
  */
 final class Sandbox {
 
-    /** POSIX sh: one MCP session, one tools/call; prints the raw tools/call response body. */
-    private static final String MCP_CALL = """
+    /**
+     * POSIX sh: one MCP session on the sandbox's gateway, one request (id 2); prints the raw response
+     * body. The gateway answers in SSE framing, which {@link ToolResult#parse} reads.
+     */
+    private static final String MCP_REQUEST = """
             set -e
+            [ -n "$MCP_GATEWAY_URL" ] || { echo "NO-GATEWAY"; exit 0; }
             hdr=$(mktemp)
-            h1="Content-Type: application/json"; h2="Accept: application/json, text/event-stream"; h3="X-Goversbx-Sandbox-Name: $PLACEHOLDER"
+            h1="Content-Type: application/json"; h2="Accept: application/json, text/event-stream"; h3="Authorization: Bearer proxy-managed"
             init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"goversbx-e2e","version":"0"}}}'
-            curl -sS -D "$hdr" -o /dev/null --max-time 30 -X POST "$DAEMON_URL/mcp" -H "$h1" -H "$h2" -H "$h3" -d "$init"
-            sid=$(grep -i "^mcp-session-id:" "$hdr" | tr -d "\\r" | cut -d" " -f2)
-            [ -n "$sid" ] || { echo "NO-SESSION"; exit 0; }
-            curl -sS -o /dev/null --max-time 30 -X POST "$DAEMON_URL/mcp" -H "$h1" -H "$h2" -H "$h3" -H "mcp-session-id: $sid" \\
+            curl -sS -D "$hdr" -o /dev/null --max-time 30 -X POST "$MCP_GATEWAY_URL" -H "$h1" -H "$h2" -H "$h3" -d "$init"
+            sid=$(grep -i "^mcp-session-id:" "$hdr" | tr -d "\r" | cut -d" " -f2)
+            [ -n "$sid" ] || { echo "NO-SESSION"; head -1 "$hdr"; exit 0; }
+            curl -sS -o /dev/null --max-time 30 -X POST "$MCP_GATEWAY_URL" -H "$h1" -H "$h2" -H "$h3" -H "mcp-session-id: $sid" \\
               -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
-            curl -sS --max-time "$MAX_TIME" -X POST "$DAEMON_URL/mcp" -H "$h1" -H "$h2" -H "$h3" -H "mcp-session-id: $sid" \\
-              -d "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"tools/call\\",\\"params\\":{\\"name\\":\\"$TOOL\\",\\"arguments\\":$ARGS}}"
+            curl -sS --max-time "$MAX_TIME" -X POST "$MCP_GATEWAY_URL" -H "$h1" -H "$h2" -H "$h3" -H "mcp-session-id: $sid" \\
+              -d "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"$METHOD\\",\\"params\\":$PARAMS}"
             """;
 
     final String name;
@@ -54,7 +60,10 @@ final class Sandbox {
     }
 
     /**
-     * {@code sbx create --kit <kit> [--kit-arg goversbx.daemonPort=N] --name <name> <agent> [<workspace>]}.
+     * {@code sbx create --static-mcp <anchor> --kit <kit> --name <name> <agent> [<workspace>]}: a
+     * sandbox in static MCP mode with the anchor registration attached - what `sbx env create` makes
+     * once `goversbx setup` has put the anchor into the user defaults (epic 0006, P3, E8). The anchor
+     * must be registered before ({@link E2eEnvironment} does that once the daemon is up).
      * A refused workspace mount (seen on a headless Linux sbx without the admin-settings backend:
      * "mount policy denied") falls back to a workspace-less sandbox and records that.
      */
@@ -124,12 +133,22 @@ final class Sandbox {
         return new Sandbox(config, sbx, name, agent, kit, null, null);
     }
 
-    private static List<String> createArgs(E2eConfig config, String name, String agent, Path kit, Path workspace) {
-        List<String> args = new ArrayList<>(List.of("create", "--no-progress", "--kit", kit.toString()));
-        if (config.sandboxApiPort != 8787) {              // the kits default to 8787
-            args.add("--kit-arg");
-            args.add(kit.getFileName() + ".daemonPort=" + config.sandboxApiPort);
+    /**
+     * {@code sbx create --name <name> <agent>}: no {@code --static-mcp}, no kit, no workspace - a
+     * sandbox in dynamic MCP mode, like a plain `sbx run` elsewhere on the machine. goversbx does not
+     * serve it; its agent can attach any registration on the host (epic 0006, E3).
+     */
+    static Sandbox createDynamic(E2eConfig config, Sbx sbx, String name, String agent) {
+        Sbx.Result result = sbx.run(Duration.ofMinutes(15), List.of("create", "--no-progress", "--name", name, agent));
+        if (!result.ok()) {
+            fail("sbx create " + name + " failed:\n" + result.output());
         }
+        return new Sandbox(config, sbx, name, agent, null, null, null);
+    }
+
+    private static List<String> createArgs(E2eConfig config, String name, String agent, Path kit, Path workspace) {
+        List<String> args = new ArrayList<>(List.of("create", "--no-progress", "--static-mcp", config.anchor,
+                "--kit", kit.toString()));
         args.addAll(List.of("--name", name, agent));
         if (workspace != null) {
             args.add(workspace.toString());
@@ -139,12 +158,12 @@ final class Sandbox {
 
     private Map<String, String> baseEnv() {
         Map<String, String> env = new LinkedHashMap<>();
+        // Only daemonHealth() below reads it - the check that a sandbox cannot call the daemon directly.
         env.put("DAEMON_URL", config.daemonUrlFromSandbox());
-        env.put("PLACEHOLDER", E2eConfig.PLACEHOLDER);
         return env;
     }
 
-    /** Runs a POSIX sh snippet inside the sandbox with DAEMON_URL and PLACEHOLDER set. */
+    /** Runs a POSIX sh snippet inside the sandbox. */
     Sbx.Result sh(String snippet) {
         return sh(Map.of(), Duration.ofMinutes(3), snippet);
     }
@@ -185,6 +204,10 @@ final class Sandbox {
         return code.equals("200");
     }
 
+    /**
+     * Direct call to the daemon from inside the sandbox - the pre-0.8 path. The daemon listens on
+     * 127.0.0.1 only now and the kit has no network rule for it: this must fail (ClaudeKitTest).
+     */
     String daemonHealth() {
         return sh("curl -sS --max-time 10 \"$DAEMON_URL/api/health\" 2>&1 || true").output().strip();
     }
@@ -198,7 +221,7 @@ final class Sandbox {
         return r.output();
     }
 
-    /** request_network_access(host, reason, timeoutSeconds) through the proxy, blocking up to timeoutSeconds. */
+    /** request_network_access(host, reason, timeoutSeconds) through the gateway, blocking up to timeoutSeconds. */
     ToolResult requestAccess(String host, int timeoutSeconds) {
         return callTool("request_network_access",
                 "{\"host\":\"" + host + "\",\"reason\":\"goversbx e2e suite\",\"timeoutSeconds\":" + timeoutSeconds + "}",
@@ -213,23 +236,84 @@ final class Sandbox {
         return callTool("check_network_access_status", "{\"requestId\":\"" + requestId + "\"}", Duration.ofSeconds(60));
     }
 
+    /** The anchor's one tool: makes the daemon register the running sandboxes it can serve. */
+    ToolResult setup() {
+        return callTool("goversbx_setup", "{}", Duration.ofSeconds(120));
+    }
+
+    /**
+     * The gateway's own `mcp-add` - only a dynamic sandbox has it (E5): attaches a registration of
+     * the host to this sandbox by name (E3).
+     */
+    ToolResult gatewayAdd(String registration) {
+        return callTool("mcp-add", "{\"name\":\"" + registration + "\"}", Duration.ofSeconds(90));
+    }
+
+    /** One tools/call in a fresh session on this sandbox's gateway. */
     ToolResult callTool(String tool, String argumentsJson, Duration timeout) {
-        Map<String, String> env = new LinkedHashMap<>();
-        env.put("TOOL", tool);
-        env.put("ARGS", argumentsJson);
-        env.put("MAX_TIME", Long.toString(Math.max(30, timeout.toSeconds() - 30)));
-        Sbx.Result r = sh(env, timeout, MCP_CALL);
-        if (!r.ok()) {
-            fail("MCP call from " + name + " failed (exit " + r.exit() + "):\n" + r.output());
-        }
-        ToolResult result = ToolResult.parse(r.output(), 2);
+        String body = mcpRequest("tools/call", "{\"name\":\"" + tool + "\",\"arguments\":" + argumentsJson + "}", timeout);
+        ToolResult result = !body.contains("data:") && body.contains("curl: (28)")
+                ? new ToolResult(ToolResult.NO_ANSWER, true, body)
+                : ToolResult.parse(body, 2);
         System.out.println("    tool result: " + result);
         return result;
     }
 
-    /** `sbx rm --force`; the sandbox-scoped identity secret goes with the sandbox (best effort either way). */
+    /** Names of the tools this sandbox's gateway offers right now (tools/list in a fresh session). */
+    List<String> toolNames() {
+        String body = mcpRequest("tools/list", "{}", Duration.ofSeconds(90));
+        List<String> names = new ArrayList<>();
+        ToolResult.response(body, 2).path("result").path("tools").forEach(tool -> names.add(tool.path("name").asText()));
+        System.out.println("    tools of " + name + ": " + names);
+        return names;
+    }
+
+    boolean hasTool(String tool) {
+        return toolNames().contains(tool);
+    }
+
+    /** Polls tools/list: a registration loaded into a running sandbox shows up within about a second. */
+    boolean awaitTool(String tool, Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        boolean present = hasTool(tool);
+        while (!present && System.nanoTime() < deadline) {
+            Daemon.sleep(1000);
+            present = hasTool(tool);
+        }
+        return present;
+    }
+
+    /**
+     * Makes sure the daemon serves this sandbox: when its gateway lacks the real tools, calls the
+     * anchor's goversbx_setup and waits for them. For classes that do not test registration itself.
+     */
+    void ensureServed() {
+        if (hasTool("request_network_access")) {
+            return;
+        }
+        ToolResult setup = setup();
+        if (!awaitTool("request_network_access", Duration.ofSeconds(30))) {
+            fail(name + " has no request_network_access tool 30s after goversbx_setup answered: " + setup);
+        }
+    }
+
+    private String mcpRequest(String method, String paramsJson, Duration timeout) {
+        Map<String, String> env = new LinkedHashMap<>();
+        env.put("METHOD", method);
+        env.put("PARAMS", paramsJson);
+        env.put("MAX_TIME", Long.toString(Math.max(30, timeout.toSeconds() - 30)));
+        Sbx.Result r = sh(env, timeout, MCP_REQUEST);
+        if (!r.ok()) {
+            fail("MCP " + method + " from " + name + " failed (exit " + r.exit() + "):\n" + r.output());
+        }
+        return r.output();
+    }
+
+    /**
+     * `sbx rm --force`. The sandbox's gateway registration and its header secret stay behind in sbx
+     * (E13): the daemon removes them on its tick (P8), {@link E2eEnvironment#close()} whatever is left.
+     */
     void remove() {
-        sbx.run("secret", "rm", "--sandbox", name, "--placeholder", E2eConfig.PLACEHOLDER, "-f");
         Sbx.Result r = sbx.rmForce(name);
         if (!r.ok()) {
             System.out.println("    WARNING: could not remove sandbox " + name + " - remove it by hand: sbx rm --force " + name);

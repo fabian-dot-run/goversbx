@@ -89,21 +89,18 @@ public final class RequestNetworkAccessTool {
                     .build();
         }
 
-        // Identity is whatever sandbox this token was minted for - never the raw header value, which a
-        // rogue agent could set to anything. An unresolvable value (placeholder, stale token after a
-        // daemon restart, or a forged value) triggers registration and a retry; no request is created.
-        Optional<String> resolvedSandbox = sandboxIdentityApi.resolveSandbox(identityHeader).map(SandboxRef::name);
+        // Identity is whatever sandbox this token was minted for - never the raw header value. An
+        // unresolvable value (no registration, a stale token after the daemon lost its state, a made-up
+        // value) triggers registration and a retry; no request is created.
+        Optional<SandboxRef> resolvedSandbox = CredentialToolSupport.resolveSandbox(sandboxIdentityApi, identityHeader);
         if (resolvedSandbox.isEmpty()) {
-            sandboxIdentityApi.registerAnyUnregisteredSandboxes();
-            return McpSchema.CallToolResult.builder()
-                    .addTextContent("This sandbox's identity isn't registered with the daemon yet - "
-                            + "registering it now. Please retry request_network_access in a few seconds. "
-                            + "If you still get this answer after about three retries, stop retrying: the daemon "
-                            + "is reachable but could not register this sandbox with sbx - tell the user to check "
-                            + "the goversbx daemon log on the host.")
-                    .build();
+            return CredentialToolSupport.retryAnswer("request_network_access");
         }
-        String sandboxName = resolvedSandbox.get();
+        McpSchema.CallToolResult refused = CredentialToolSupport.refusal(sandboxIdentityApi, resolvedSandbox.get());
+        if (refused != null) {
+            return refused;
+        }
+        String sandboxName = resolvedSandbox.get().name();
 
         try {
             NetworkAccessRequestView created = networkAccessApi.createRequest(sandboxName, host, reason);

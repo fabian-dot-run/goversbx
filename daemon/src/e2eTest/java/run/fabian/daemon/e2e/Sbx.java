@@ -7,6 +7,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -36,6 +37,8 @@ final class Sbx {
 
     static final ObjectMapper JSON = new ObjectMapper();
     private static final Duration DEFAULT_TIMEOUT = Duration.ofMinutes(10);
+    /** `sbx mcp ...` and `sbx secret ...` answer within seconds when they answer at all. */
+    static final Duration MCP_TIMEOUT = Duration.ofMinutes(2);
 
     final Path binary;
 
@@ -48,35 +51,57 @@ final class Sbx {
     }
 
     Result run(Duration timeout, List<String> args) {
+        return run(timeout, args, null);
+    }
+
+    /**
+     * Runs sbx with {@code stdin} as its standard input (closed right after; null = /dev/null).
+     * stdout and stderr go to files, not pipes: a sandboxd that an sbx command starts (`sbx daemon
+     * restart`, or any command after the daemon stopped) inherits them and would keep a pipe open
+     * long after the command itself has exited. The timeout is enforced: a command still running then
+     * is killed and reported as exit 124 with what it printed so far (seen: `sbx create` and
+     * `sbx mcp load` waiting forever on an MCP endpoint that does not answer the gateway).
+     */
+    Result run(Duration timeout, List<String> args, String stdin) {
         List<String> command = new ArrayList<>();
         command.add(binary.toString());
         command.addAll(args);
-        System.out.println("$ sbx " + String.join(" ", args));
+        System.out.println("$ sbx " + String.join(" ", args) + (stdin == null ? "" : "   [value on stdin]"));
+        Path outFile = null;
+        Path errFile = null;
         try {
-            Process process = new ProcessBuilder(command)
-                    .redirectInput(new File("/dev/null"))
-                    .start();
-            // stderr is drained on its own thread: sbx prints warnings there (e.g. "docker hub refresh
-            // lock held by another process") and they must not end up in what we parse as JSON.
-            var stderr = new java.util.concurrent.CompletableFuture<byte[]>();
-            Thread.ofVirtual().start(() -> {
-                try (var err = process.getErrorStream()) {
-                    stderr.complete(err.readAllBytes());
+            outFile = Files.createTempFile("goversbx-e2e-sbx-", ".out");
+            errFile = Files.createTempFile("goversbx-e2e-sbx-", ".err");
+            ProcessBuilder builder = new ProcessBuilder(command)
+                    .redirectOutput(outFile.toFile())
+                    .redirectError(errFile.toFile());
+            if (stdin == null) {
+                builder.redirectInput(new File("/dev/null"));
+            }
+            Process process = builder.start();
+            if (stdin != null) {
+                try (var in = process.getOutputStream()) {
+                    in.write(stdin.getBytes(StandardCharsets.UTF_8));
                 } catch (IOException e) {
-                    stderr.complete(new byte[0]);
+                    // sbx exited (or closed stdin) before reading the value; its exit code tells.
                 }
-            });
-            byte[] bytes;
-            try (var in = process.getInputStream()) {
-                bytes = in.readAllBytes();            // sbx closes stdout when it exits
             }
-            String out = new String(bytes, StandardCharsets.UTF_8);
-            if (!process.waitFor(timeout.toSeconds(), TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                return new Result(124, out + "\n<timed out after " + timeout + ">", out);
+            boolean finished = process.waitFor(timeout.toSeconds(), TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroy();                       // SIGTERM first: sbx cancels what it started
+                if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                }
             }
-            String err = new String(stderr.get(5, TimeUnit.SECONDS), StandardCharsets.UTF_8);
+            // stderr is kept apart: sbx prints warnings there (e.g. "docker hub refresh lock held by
+            // another process") and they must not end up in what we parse as JSON.
+            String out = Files.readString(outFile);
+            String err = Files.readString(errFile);
             String output = err.isBlank() ? out : out + (out.endsWith("\n") || out.isEmpty() ? "" : "\n") + err;
+            if (!finished) {
+                System.out.println(indent(output.strip() + "\n<timed out after " + timeout + ", killed>"));
+                return new Result(124, output + "\n<timed out after " + timeout + ">", out);
+            }
             System.out.println(indent(output.isBlank() ? "<no output> (exit " + process.exitValue() + ")" : output.strip()
                     + (process.exitValue() == 0 ? "" : "\n(exit " + process.exitValue() + ")")));
             return new Result(process.exitValue(), output, out);
@@ -85,8 +110,19 @@ final class Sbx {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
-        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
-            throw new IllegalStateException("reading sbx stderr", e);
+        } finally {
+            deleteQuietly(outFile);
+            deleteQuietly(errFile);
+        }
+    }
+
+    private static void deleteQuietly(Path file) {
+        try {
+            if (file != null) {
+                Files.deleteIfExists(file);
+            }
+        } catch (IOException ignored) {
+            // a temp file left behind
         }
     }
 
@@ -140,6 +176,74 @@ final class Sbx {
 
     Result policyLsJson(String sandbox) {
         return run("policy", "ls", sandbox, "--json");
+    }
+
+    /** `sbx inspect NAME --format json` as the daemon reads it (stdout only): one object with mcp_mode, mcp_servers, ... */
+    JsonNode inspectJson(String sandbox) {
+        Result result = run("inspect", sandbox, "--format", "json", "--no-input");
+        if (!result.ok()) {
+            throw new IllegalStateException("sbx inspect " + sandbox + " failed: " + result.output().strip());
+        }
+        try {
+            return JSON.readTree(result.stdout());
+        } catch (IOException e) {
+            throw new IllegalStateException("sbx inspect --format json did not print JSON on stdout: " + result.stdout(), e);
+        }
+    }
+
+    /** `mcp_mode` of a sandbox: "static" or "dynamic". */
+    String mcpMode(String sandbox) {
+        return inspectJson(sandbox).path("mcp_mode").asText();
+    }
+
+    /** `mcp_servers` of a sandbox: the registrations attached to it. */
+    List<String> mcpServers(String sandbox) {
+        List<String> servers = new ArrayList<>();
+        inspectJson(sandbox).path("mcp_servers").forEach(server -> servers.add(server.asText()));
+        return servers;
+    }
+
+    /** Names in `sbx mcp ls --quiet`; empty when nothing is registered (or sbx prints its "No MCP servers" line). */
+    List<String> mcpRegistrations() {
+        Result result = run("mcp", "ls", "--quiet", "--no-input");
+        if (!result.ok()) {
+            throw new IllegalStateException("sbx mcp ls failed: " + result.output().strip());
+        }
+        return result.stdout().lines().map(String::strip)
+                .filter(line -> line.matches("[A-Za-z0-9._-]+")).toList();
+    }
+
+    /**
+     * `sbx mcp add NAME --url URL` - a registration without a header and without `--skip-ssrf-check`:
+     * exactly the definition `sbx env create` makes from a `mcp.servers` entry `{name, url}`. With the
+     * flag sbx 0.55.0 takes it for "another definition" and `sbx env create` refuses ("already
+     * registered with another definition"). sbx only warns about the loopback address.
+     */
+    Result mcpAddUrl(String name, String url) {
+        return run(MCP_TIMEOUT, List.of("mcp", "add", name, "--url", url, "--no-input"));
+    }
+
+    Result mcpLoad(String registration, String sandbox) {
+        return run(MCP_TIMEOUT, List.of("mcp", "load", registration, "--sandbox", sandbox, "--no-input"));
+    }
+
+    Result mcpUnload(String registration, String sandbox) {
+        return run(MCP_TIMEOUT, List.of("mcp", "unload", registration, "--sandbox", sandbox, "--no-input"));
+    }
+
+    /**
+     * Removes a registration and what `sbx mcp rm` leaves behind (epic 0006, E13): the header secret
+     * and its endpoint record. Best effort - a missing one is not an error here.
+     */
+    void mcpRemoveWithSecrets(String registration) {
+        run(MCP_TIMEOUT, List.of("mcp", "rm", "--force", registration, "--no-input"));
+        run(MCP_TIMEOUT, List.of("secret", "rm", "mcp:" + registration + ":token", "--force", "--no-input"));
+        run(MCP_TIMEOUT, List.of("secret", "rm", "mcp:" + registration + ":token:endpoint", "--force", "--no-input"));
+    }
+
+    /** `sbx secret ls` (table); sbx has no JSON form of it. */
+    String secretLs() {
+        return run("secret", "ls", "--no-input").output();
     }
 
     Result kitValidate(Path kit) {

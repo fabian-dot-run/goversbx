@@ -76,6 +76,10 @@ public final class ListCredentialPermissionsTool {
         if (sandbox.isEmpty()) {
             return CredentialToolSupport.retryAnswer(NAME);
         }
+        McpSchema.CallToolResult refused = CredentialToolSupport.refusal(sandboxIdentityApi, sandbox.get());
+        if (refused != null) {
+            return refused;
+        }
         String provider = stringArg(args, "provider");
         String category = stringArg(args, "category");
         String resource = stringArg(args, "resource");

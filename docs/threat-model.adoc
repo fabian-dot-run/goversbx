@@ -17,6 +17,7 @@ update it when a finding's status changes.
 |F2 |T1 |Medium |Fixed (2026-10-15) |`host` was passed to `sbx policy allow network <host>` with no validation; wildcards, IP literals, URLs and malformed names were requestable. Fixed: `HostValidation` enforces a single plain hostname (optional port) at `createRequest` and the tool boundary
 |F3 |T1 |Critical |Fixed (2026-10-15) |The loopback-bound admin API was reachable from a sandbox via the proxy once any loopback host was allowed (confirmed on the host: admin health returned 200) - the `127.0.0.1` bind was not a boundary, enabling self-approval. Fixed: the admin API is now token-gated (`AdminTokenFilter`); the token is held by the operator's browser (delivered by `goversbx dashboard`), never visible to a sandbox
 |F4 |T1 |Low (by design) |Accepted |`reason` is attacker-controlled; the human approves on attacker-influenced context 
+|F5 |T1 |Medium |Mitigated (0.8.0) |Gateway registrations are host-global: a sandbox in dynamic MCP mode can attach another sandbox's `goversbx-<name>` entry and act in its name. Mitigated: only static sandboxes are served, and every call checks that no other sandbox holds the caller's entry - see "Identity through the sbx MCP gateway (0.8.0)"
 |===
 
 Severity scale: *Critical* (unauthorized host access with no human and no precondition),
@@ -30,6 +31,10 @@ goversbx lets an agent inside an `sbx`-managed Docker sandbox request outbound n
 host. A host-side daemon (outside every sandbox) receives the request over MCP, shows it to a human
 in a loopback-bound admin UI, and on approval runs `sbx policy allow network <host> --sandbox
 <name>`. One daemon process serves every sandbox.
+
+NOTE: The components below are described as they were at the review (2026-10-15). Since 0.8.0 the
+sandbox-facing listener binds `127.0.0.1` and identity no longer travels through the sandbox: see
+"Identity through the sbx MCP gateway (0.8.0)" at the end.
 
 Relevant components (all in `daemon/`):
 
@@ -387,6 +392,45 @@ secret behind a fixed placeholder.
 * *A credential belongs to a sandbox incarnation* (the `sbx ls` id the identity token was registered
  for): a sandbox created again under a removed one's name does not inherit its rights - the old
  token is revoked when the new sandbox asks, never merged or answered as held.
+
+== Identity through the sbx MCP gateway (0.8.0)
+
+Spec 0006 replaces the proxy-substituted placeholder (F1's fix) with one registration per sandbox
+in sbx's MCP gateway: `goversbx-<sandbox>`, whose header secret is that sandbox's token, loaded
+into that sandbox by the daemon.
+
+What it removes:
+
+* *The token never passes the sandbox's network path.* The gateway calls the daemon from the host
+ and adds the header there. There is no placeholder to substitute and nothing a sandbox sends
+ takes part in its identity.
+* *No sandbox reaches the daemon directly.* The listener binds `127.0.0.1`, and the kit no longer
+ allows the daemon port in the sandbox's network policy. That also removes the precondition of F3
+ that goversbx itself created (a loopback host allowed for every sandbox); the admin token stays.
+
+What it adds - *F5*:
+
+* *Registrations are host-global.* In sbx's dynamic MCP mode an agent has `mcp-add` and can attach
+ any registered server to its own gateway, `goversbx-<victim>` included; the gateway then sends
+ the victim's token for the attacker's calls (measured, epic 0006 E3).
+* *A static sandbox cannot do that* (E5): it has no `mcp-find`/`mcp-add`, and `mcp-exec` reaches
+ only attached servers. goversbx therefore serves only static sandboxes: the mode is read with
+ `sbx inspect` before a sandbox is registered and again on every call.
+* *What remains:* a dynamic sandbox elsewhere on the machine, one goversbx never touched (a plain
+ `sbx run`). It can attach `goversbx-<victim>` and call in the victim's name. It gains no access
+ for itself - approvals and credentials are applied to the victim sandbox - but it could ask in
+ the victim's name and read the victim's request state.
+* *Mitigation:* on every tool call that acts for a sandbox the daemon inspects the other running
+ sandboxes; if one of them holds the caller's registration, the call is refused, nothing is
+ created, and the dashboard names holder, victim and the `sbx mcp unload` command. The answer to
+ the sandbox names no other sandbox.
+* *Accepted:* the check runs per call, so the attacker's first call is refused like every other;
+ there is no window in which a call succeeds. `sbx inspect` failing for a sandbox is passed over
+ (logged): only the host can make sbx fail. `check_network_access_status` takes a request id (a
+ random UUID) and no identity, as before.
+* *The shared anchor* `goversbx` (`/mcp/setup`) carries no identity and offers one tool that makes
+ the daemon register the sandboxes it can serve. A sandbox can trigger that pass, nothing more;
+ the answer gives counts, not names.
 
 == Notes
 

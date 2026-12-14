@@ -35,7 +35,7 @@ public final class SbxCliSandboxListAdapter implements SbxSandboxListPort {
 
     @Override
     public List<RunningSandbox> listRunningSandboxes() {
-        List<RunningSandbox> running = running(listAll());
+        List<RunningSandbox> running = running(listAll().orElse(new SandboxSummary[0]));
         log.info("sbx ls: running sandboxes {}", running.stream().map(RunningSandbox::name).toList());
         return running;
     }
@@ -43,14 +43,19 @@ public final class SbxCliSandboxListAdapter implements SbxSandboxListPort {
     /** Stopped sandboxes count too: one is registered right after {@code sbx env create}. */
     @Override
     public Optional<String> idOf(String name) {
-        return Arrays.stream(listAll())
+        return Arrays.stream(listAll().orElse(new SandboxSummary[0]))
                 .filter(s -> name.equals(s.name()) && s.id() != null)
                 .map(SandboxSummary::id)
                 .findFirst();
     }
 
-    /** Every sandbox {@code sbx ls} lists, in any state; none when it fails. */
-    private SandboxSummary[] listAll() {
+    @Override
+    public Optional<List<RunningSandbox>> listAllSandboxes() {
+        return listAll().map(all -> Arrays.stream(all).map(s -> new RunningSandbox(s.name(), s.id())).toList());
+    }
+
+    /** Every sandbox {@code sbx ls} lists, in any state; empty when it fails. */
+    private Optional<SandboxSummary[]> listAll() {
         List<String> command = new java.util.ArrayList<>();
         command.add(sbxBinary);
         command.add("ls");
@@ -67,12 +72,12 @@ public final class SbxCliSandboxListAdapter implements SbxSandboxListPort {
             int exitCode = process.waitFor();
             if (exitCode != 0) {
                 log.warn("sbx ls failed (exit {}): {}", exitCode, output);
-                return new SandboxSummary[0];
+                return Optional.empty();
             }
-            return parse(output, mapper);
+            return Optional.of(parse(output, mapper));
         } catch (Exception e) {
             log.error("Failed to invoke sbx ls", e);
-            return new SandboxSummary[0];
+            return Optional.empty();
         }
     }
 

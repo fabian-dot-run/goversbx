@@ -19,11 +19,13 @@ import java.util.regex.Pattern;
 
 /**
  * {@code goversbx-daemon config ...}: the file work behind {@code goversbx setup}, {@code init} and
- * {@code run} (spec 0003 slice 3). No daemon is started; the launcher script asks the questions and
- * prints, this decides and writes.
+ * {@code run} (spec 0003 slice 3; the {@code mcp.servers} anchor: spec 0006 slice 1, P3). No daemon
+ * is started; the launcher script asks the questions and prints, this decides and writes.
  *
  * <pre>
  * config user-defaults --kit-dir DIR [--port P] [--agent A] [--check] [--file PATH]
+ *     keeps the kit entry and the goversbx MCP entry (http://127.0.0.1:P/mcp/setup, P = the daemon's
+ *     sandbox-facing port, default 8787)
  *     stdout: one line per change or finding, then "warning: ..." / "note: ..." lines
  *     exit 0 ok, 1 unusable file (stderr, nothing written), 2 drift (--check), 3 agent needed (nothing written)
  * config user-defaults --print-agent [--file PATH]     stdout: the agent, or nothing

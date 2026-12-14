@@ -39,6 +39,15 @@
 # substitution only with `--host localhost` for traffic to host.docker.internal. Script mechanics are
 # also checkable without a host via scripts/testing/fake-sbx - see docs/status.md.
 
+#
+# NOT RERUN SINCE 0.8.0 (spec 0006, identity through the sbx MCP gateway). Only what the kit and the
+# launcher no longer have was adapted, mechanically: no `daemonPort` kit arg (the sandboxes are
+# created with `--static-mcp none` instead - goversbx serves static sandboxes only), and the checks
+# of what the kit wrote now expect NO `goversbx-network` entry in the agent. Steps 3, 4 and 4b still
+# call the daemon directly from inside the sandbox with the identity placeholder - the 0.7.0 path:
+# the 0.8.0 daemon listens on 127.0.0.1 and no longer knows the placeholder, so they fail until this
+# script is rewritten to go through the gateway. The e2e suite proper is `./gradlew :daemon:e2eTest`.
+
 set -u
 
 SBX="${SBX:-sbx}"
@@ -49,16 +58,16 @@ SANDBOX_API_PORT="${GOVERSBX_SANDBOX_API_PORT:-8787}"
 ADMIN_PORT="${GOVERSBX_ADMIN_PORT:-8788}"
 SANDBOX_DAEMON_HOST="${SANDBOX_DAEMON_HOST:-host.docker.internal}"
 # The sbx proxy sees sandbox traffic to host.docker.internal as "localhost"; only `set-custom --host
-# localhost` is substituted there (verified with scripts/diagnose-substitution.sh, sbx v0.48.0).
+# localhost` is substituted there (measured on sbx v0.48.0).
 IDENTITY_TARGET_HOST="${IDENTITY_TARGET_HOST:-localhost}"
 CLAUDE_TIMEOUT="${CLAUDE_TIMEOUT:-300}"
 PLACEHOLDER="goversbx-sandbox-identity-placeholder-v1"
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 KIT_DIR="$REPO_DIR/sandbox-kit/kits/goversbx"
-KIT_ARGS=""
-# The kit defaults to port 8787; only pass --kit-arg when the daemon runs elsewhere.
-[ "$SANDBOX_API_PORT" = 8787 ] || KIT_ARGS="--kit-arg goversbx.daemonPort=$SANDBOX_API_PORT"
+# The kit has no daemon args any more (0.8.0). goversbx serves static-MCP sandboxes only, and a
+# plain `sbx create` gives a dynamic one.
+KIT_ARGS="--static-mcp none"
 RUN_DIR="$HOME/.cache/goversbx-e2e/$SANDBOX_NAME"
 WORKSPACE="$RUN_DIR/workspace"
 DAEMON_LOG="$RUN_DIR/daemon.log"
@@ -367,10 +376,11 @@ else
     # Nothing installed by hand any more - all of this must come from `sbx create --kit`.
     out="$("$SBX" exec "$SANDBOX_NAME" bash -lc 'claude mcp list' 2>&1)"
     if echo "$out" | grep -q "goversbx-network"; then
-      pass "kit registered the MCP endpoint (claude mcp list shows goversbx-network)"
-      info "$(echo "$out" | grep goversbx-network)"
+      fail "claude mcp list still shows the goversbx-network entry of goversbx <= 0.7.0: $out"
+    elif echo "$out" | grep -q "mcp-gateway"; then
+      pass "claude reaches the goversbx tools through mcp-gateway (no goversbx-network entry)"
     else
-      fail "kit did not register goversbx-network with claude: $out"
+      fail "claude mcp list shows no mcp-gateway: $out"
     fi
     if "$SBX" exec "$SANDBOX_NAME" test -f /home/agent/.claude/skills/goversbx-network-access/SKILL.md; then
       pass "kit installed the skill at ~/.claude/skills/goversbx-network-access/SKILL.md"
@@ -394,7 +404,7 @@ else
     # that Claude picks goversbx on its own - on a real host it once didn't, until told to.
     PROMPT="curl https://$CLAUDE_TARGET_HOST and tell me the final HTTP status code."
     "$SBX" exec -e "PROMPT=$PROMPT" -e "WS=$WORKSPACE" "$SANDBOX_NAME" bash -lc \
-      'cd "$WS" 2>/dev/null; claude -p "$PROMPT" --allowedTools "Bash" "mcp__goversbx-network" "Skill" < /dev/null' >"$RUN_DIR/claude.txt" 2>&1 &
+      'cd "$WS" 2>/dev/null; claude -p "$PROMPT" --allowedTools "Bash" "mcp__mcp-gateway" "Skill" < /dev/null' >"$RUN_DIR/claude.txt" 2>&1 &
     CLAUDE_PID=$!
 
     approved=0

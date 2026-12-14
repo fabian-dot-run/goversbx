@@ -68,6 +68,10 @@ public final class CheckCredentialStatusTool {
         if (sandbox.isEmpty()) {
             return CredentialToolSupport.retryAnswer(NAME);
         }
+        McpSchema.CallToolResult refused = CredentialToolSupport.refusal(sandboxIdentityApi, sandbox.get());
+        if (refused != null) {
+            return refused;
+        }
 
         // Another sandbox's request - or another incarnation's of this name - is reported as unknown:
         // a sandbox only sees its own requests.

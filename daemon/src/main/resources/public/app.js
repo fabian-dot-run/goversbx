@@ -132,16 +132,31 @@ function editingCredentialExpiry(pending) {
 }
 
 async function refresh() {
-  const [requests, credentialRequests, credentials] = await Promise.all([
+  const [requests, credentialRequests, credentials, problems] = await Promise.all([
     fetchRequests(),
     fetchJson('/api/credential-requests'),
     fetchJson('/api/credentials'),
+    fetchJson('/api/sandboxes/problems'),
   ]);
+  renderSandboxProblems(problems || []);
   renderPending(requests, document.querySelector('#pending-table tbody'), document.querySelector('#pending-empty'));
   renderDecided(requests, document.querySelector('#decided-table tbody'), document.querySelector('#decided-empty'));
   renderCredentialPending(credentialRequests || []);
   renderCredentialDecided(credentialRequests || []);
   renderCredentials(credentials || []);
+}
+
+// Sandboxes goversbx refuses to serve until the human fixes something on the host: a registration
+// attached to a foreign sandbox, or a sandbox in dynamic MCP mode.
+function renderSandboxProblems(problems) {
+  const section = document.querySelector('#sandbox-problems');
+  section.hidden = problems.length === 0;
+  document.querySelector('#sandbox-problems-list').innerHTML = problems.map(p => `
+    <li>
+      <strong>${escapeHtml(p.sandbox)}</strong>${p.holder ? ` &larr; held by <strong>${escapeHtml(p.holder)}</strong>` : ''}:
+      ${escapeHtml(p.message)}
+      ${p.fix ? `<br>On the host: <code>${escapeHtml(p.fix)}</code>` : ''}
+    </li>`).join('');
 }
 
 async function fetchJson(path) {

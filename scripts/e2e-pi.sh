@@ -44,6 +44,15 @@
 # an actual autonomous tool call (this script's step 5) was never run for real - that's what this
 # script is for.
 
+#
+# NOT RERUN SINCE 0.8.0 (spec 0006, identity through the sbx MCP gateway). Only what the kit and the
+# launcher no longer have was adapted, mechanically: no `daemonPort` kit arg (the sandboxes are
+# created with `--static-mcp none` instead - goversbx serves static sandboxes only), and the checks
+# of what the kit wrote now expect NO `goversbx-network` entry in the agent. Steps 3, 4 and 4b still
+# call the daemon directly from inside the sandbox with the identity placeholder - the 0.7.0 path:
+# the 0.8.0 daemon listens on 127.0.0.1 and no longer knows the placeholder, so they fail until this
+# script is rewritten to go through the gateway. The e2e suite proper is `./gradlew :daemon:e2eTest`.
+
 set -u
 
 SBX="${SBX:-sbx}"
@@ -55,16 +64,16 @@ SANDBOX_API_PORT="${GOVERSBX_SANDBOX_API_PORT:-8787}"
 ADMIN_PORT="${GOVERSBX_ADMIN_PORT:-8788}"
 SANDBOX_DAEMON_HOST="${SANDBOX_DAEMON_HOST:-host.docker.internal}"
 # The sbx proxy sees sandbox traffic to host.docker.internal as "localhost"; only `set-custom --host
-# localhost` is substituted there (verified with scripts/diagnose-substitution.sh, sbx v0.48.0).
+# localhost` is substituted there (measured on sbx v0.48.0).
 IDENTITY_TARGET_HOST="${IDENTITY_TARGET_HOST:-localhost}"
 PI_TIMEOUT="${PI_TIMEOUT:-300}"
 PLACEHOLDER="goversbx-sandbox-identity-placeholder-v1"
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 KIT_DIR="$REPO_DIR/sandbox-kit/kits/goversbx"
-KIT_ARGS=""
-# The kit defaults to port 8787; only pass --kit-arg when the daemon runs elsewhere.
-[ "$SANDBOX_API_PORT" = 8787 ] || KIT_ARGS="--kit-arg goversbx.daemonPort=$SANDBOX_API_PORT"
+# The kit has no daemon args any more (0.8.0). goversbx serves static-MCP sandboxes only, and a
+# plain `sbx create` gives a dynamic one.
+KIT_ARGS="--static-mcp none"
 RUN_DIR="$HOME/.cache/goversbx-e2e/$SANDBOX_NAME"
 WORKSPACE="$RUN_DIR/workspace"
 DAEMON_LOG="$RUN_DIR/daemon.log"
@@ -389,10 +398,12 @@ esac
 if [ "${SKIP_PI:-0}" != 1 ]; then
   step "4c. What the kit set up for pi"
   out="$("$SBX" exec "$SANDBOX_NAME" sh -c 'cat /home/agent/.pi/agent/mcp.json 2>&1')"
-  if echo "$out" | grep -q "goversbx-network" && echo "$out" | grep -q "$PLACEHOLDER"; then
-    pass "kit registered the MCP endpoint (~/.pi/agent/mcp.json has goversbx-network with the placeholder header)"
+  if echo "$out" | grep -q '"goversbx-network"'; then
+    fail "~/.pi/agent/mcp.json still has the goversbx-network entry of goversbx <= 0.7.0: $out"
+  elif echo "$out" | grep -q '"mcp-gateway"'; then
+    pass "kit pointed pi at the sandbox's MCP gateway (~/.pi/agent/mcp.json has mcp-gateway, no goversbx-network)"
   else
-    fail "kit did not register goversbx-network in ~/.pi/agent/mcp.json: $out"
+    fail "~/.pi/agent/mcp.json has no mcp-gateway entry: $out"
   fi
   if "$SBX" exec "$SANDBOX_NAME" test -f /home/agent/.agents/skills/goversbx-network-access/SKILL.md; then
     pass "kit installed the skill at ~/.agents/skills/goversbx-network-access/SKILL.md"
@@ -415,10 +426,11 @@ else
     pass "$PI_TARGET_HOST is blocked before the test (HTTP $code)"
     out="$("$SBX" exec "$SANDBOX_NAME" bash -lc 'pi mcp list' 2>&1)"
     if echo "$out" | grep -q "goversbx-network"; then
-      pass "kit registered the MCP endpoint (pi mcp list shows goversbx-network)"
-      info "$(echo "$out" | grep goversbx-network)"
+      fail "pi mcp list still shows the goversbx-network entry of goversbx <= 0.7.0: $out"
+    elif echo "$out" | grep -q "mcp-gateway"; then
+      pass "pi reaches the goversbx tools through mcp-gateway (no goversbx-network entry)"
     else
-      fail "kit did not register goversbx-network with pi: $out"
+      fail "pi mcp list shows no mcp-gateway: $out"
     fi
     if "$SBX" exec "$SANDBOX_NAME" test -f /home/agent/.agents/skills/goversbx-network-access/SKILL.md; then
       pass "kit installed the skill at ~/.agents/skills/goversbx-network-access/SKILL.md"

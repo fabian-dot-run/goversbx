@@ -18,8 +18,15 @@ import java.util.regex.Pattern;
 
 /**
  * What goversbx owns in sbx's user defaults ({@code ~/.sbxenv.yaml}): exactly one {@code kits}
- * entry pointing at the installed goversbx kit and, when the file has none, the {@code agent}.
+ * entry pointing at the installed goversbx kit, exactly one {@code mcp.servers} entry named
+ * {@code goversbx} (the anchor) and, when the file has none, the {@code agent}.
  * Pure text in, text out (spec 0003 slice 3, D2).
+ *
+ * <p>The anchor (spec 0006 slice 1, P3) points at the daemon's setup endpoint. One declared server is
+ * what makes every {@code sbx env} sandbox a static-MCP one - the only kind goversbx serves - and
+ * its one tool lets an agent trigger the sandbox's registration. The kit entry carries no args of
+ * goversbx's: the kit's {@code daemonPort}/{@code daemonHost} are gone, and an entry that still
+ * pins one is rewritten without it (sandboxes no longer call the daemon).
  *
  * <p>The file is the user's. It is parsed only to find positions; every change is a splice into the
  * original text, so comments, ordering, quoting and blank lines of everything else survive byte for
@@ -31,6 +38,10 @@ public final class UserDefaultsEditor {
     public static final int DEFAULT_PORT = 8787;
     /** What a goversbx kit entry's path ends in - the rule that identifies "our" entry. */
     static final String KIT_SUFFIX = "/kits/goversbx";
+    /** The name of goversbx's {@code mcp.servers} entry - the rule that identifies "our" server. */
+    static final String ANCHOR_NAME = "goversbx";
+    /** Args the kit had up to 0.7.0. sbx is not asked to resolve them any more. */
+    private static final List<String> REMOVED_ARGS = List.of("daemonPort", "daemonHost");
     private static final Pattern PLAIN_SAFE = Pattern.compile("[A-Za-z0-9/_.][A-Za-z0-9/_.~+-]*");
 
     /** The file cannot be edited (not YAML, or a shape goversbx will not touch). Nothing is written. */
@@ -61,13 +72,18 @@ public final class UserDefaultsEditor {
 
     /**
      * @param kitDir the kit directory the entry must point at
-     * @param port   the daemon's sandbox-facing port; {@code args.daemonPort} exists only when it is not 8787
+     * @param port   the daemon's sandbox-facing port, part of the anchor's URL
      * @param agent  the agent to write when the file has none, or {@code null}
      */
     public UserDefaultsEditor(String kitDir, int port, String agent) {
         this.kitDir = kitDir;
         this.port = port;
         this.agent = agent;
+    }
+
+    /** Where the anchor points: the daemon's setup endpoint, as the gateway on the host reaches it. */
+    String anchorUrl() {
+        return "http://127.0.0.1:" + port + "/mcp/setup";
     }
 
     /** The content of a user defaults file that does not exist yet. */
@@ -78,8 +94,9 @@ public final class UserDefaultsEditor {
         String text = "schemaVersion: \"1\"\n"
                 + "agent: " + scalar(agent) + "\n"
                 + "workspace: ${{ env.projectDir }}\n"
-                + "kits:\n" + entryLines("  ", "    ");
-        return new Outcome(text, List.of("created with agent " + agent + " and the goversbx kit"), List.of(), false);
+                + "kits:\n" + entryLines("  ")
+                + "mcp:\n  servers:\n" + anchorLines("    ");
+        return new Outcome(text, List.of("created with agent " + agent + ", the goversbx kit and the goversbx MCP entry"), List.of(), false);
     }
 
     /** What has to change in an existing file, and the changed text. */
@@ -89,7 +106,8 @@ public final class UserDefaultsEditor {
             Outcome again = plan(outcome.text());
             if (again.changed() || !again.findings().isEmpty()) {
                 throw new UnusableFileException("goversbx cannot edit this file safely (its own change did not parse back as intended: "
-                        + again.findings() + ") - add the kit entry by hand: kits: [ {source: " + kitDir + "} ]");
+                        + again.findings() + ") - add the entries by hand: kits: [ {source: " + kitDir + "} ] and mcp: {servers: [ "
+                        + flowAnchor() + " ]}");
             }
         }
         return outcome;
@@ -154,18 +172,20 @@ public final class UserDefaultsEditor {
 
         Node kits = valueOf(root, "kits");
         if (kits == null) {
-            appended.append(topIndent).append("kits:\n").append(entryLines(topIndent + "  ", topIndent + "    "));
+            appended.append(topIndent).append("kits:\n").append(entryLines(topIndent + "  "));
             findings.add("goversbx kit added");
         } else if (isNull(kits)) {
             Node key = keyOf(root, "kits");
             String indent = " ".repeat(t.column(t.start(key)) + 2);
-            edits.add(new Edit(t.afterLine(t.end(key)), t.afterLine(t.end(key)), t.newlineIfMissing(t.end(key)) + entryLines(indent, indent + "  "), 0));
+            edits.add(new Edit(t.afterLine(t.end(key)), t.afterLine(t.end(key)), t.newlineIfMissing(t.end(key)) + entryLines(indent), 0));
             findings.add("goversbx kit added");
         } else if (kits instanceof SequenceNode sequence) {
             planKits(t, sequence, edits, findings);
         } else {
             throw new UnusableFileException("'kits' is not a list");
         }
+
+        planAnchor(t, root, topIndent, edits, appended, findings);
 
         if (valueOf(root, "workspace") == null && root != null) {
             notes.add("warning: no 'workspace' here - a project without its own sbxenv.yaml gets a sandbox without a mount"
@@ -197,15 +217,13 @@ public final class UserDefaultsEditor {
 
         if (ours.isEmpty()) {
             if (flow) {
-                String entry = port == DEFAULT_PORT ? quoted(kitDir)
-                        : "{source: " + quoted(kitDir) + ", args: {daemonPort: \"" + port + "\"}}";
                 int close = t.end(kits) - 1;
-                edits.add(new Edit(close, close, (kits.getValue().isEmpty() ? "" : ", ") + entry, 0));
+                edits.add(new Edit(close, close, (kits.getValue().isEmpty() ? "" : ", ") + quoted(kitDir), 0));
             } else {
                 Node last = kits.getValue().get(kits.getValue().size() - 1);
                 String indent = " ".repeat(t.column(t.dash(kits.getValue().get(0))));
                 int at = t.afterLine(t.lastLeafEnd(last));
-                edits.add(new Edit(at, at, t.newlineIfMissing(t.lastLeafEnd(last)) + entryLines(indent, indent + "  "), 0));
+                edits.add(new Edit(at, at, t.newlineIfMissing(t.lastLeafEnd(last)) + entryLines(indent), 0));
             }
             findings.add("goversbx kit added");
             return;
@@ -222,26 +240,13 @@ public final class UserDefaultsEditor {
         Node kept = ours.get(0);
         String source = sourceOf(kept);
         boolean pathWrong = !source.equals(kitDir);
-        String wantedPort = port == DEFAULT_PORT ? null : Integer.toString(port);
         if (pathWrong) {
             findings.add("goversbx kit path corrected to " + kitDir + " (was " + source + ")");
         }
 
         if (kept instanceof ScalarNode) {
-            if (wantedPort == null) {
-                if (pathWrong) {
-                    edits.add(new Edit(t.start(kept), t.end(kept), flow ? quoted(kitDir) : scalar(kitDir), 0));
-                }
-            } else if (flow) {
-                edits.add(new Edit(t.start(kept), t.end(kept),
-                        "{source: " + quoted(kitDir) + ", args: {daemonPort: \"" + wantedPort + "\"}}", 0));
-                findings.add("daemonPort set to " + wantedPort);
-            } else {
-                String indent = " ".repeat(t.column(t.start(kept)));
-                edits.add(new Edit(t.start(kept), t.end(kept), "source: " + scalar(kitDir), 0));
-                int at = t.afterLine(t.end(kept));
-                edits.add(new Edit(at, at, t.newlineIfMissing(t.end(kept)) + argsLines(indent, wantedPort), 0));
-                findings.add("daemonPort set to " + wantedPort);
+            if (pathWrong) {
+                edits.add(new Edit(t.start(kept), t.end(kept), flow ? quoted(kitDir) : scalar(kitDir), 0));
             }
             return;
         }
@@ -252,66 +257,208 @@ public final class UserDefaultsEditor {
             boolean inFlow = flow || entry.getFlowStyle() == FlowStyle.FLOW;
             edits.add(new Edit(t.start(value), t.end(value), inFlow ? quoted(kitDir) : scalar(kitDir), 0));
         }
-        planPort(t, entry, wantedPort, edits, findings);
+        planRemovedArgs(t, entry, edits, findings);
     }
 
-    private void planPort(Text t, MappingNode entry, String wantedPort, List<Edit> edits, List<String> findings) {
+    /**
+     * Takes the args the kit no longer has out of the kit entry; every other arg stays. When nothing
+     * else is left under {@code args}, the key goes too.
+     */
+    private void planRemovedArgs(Text t, MappingNode entry, List<Edit> edits, List<String> findings) {
         Node args = valueOf(entry, "args");
-        if (args != null && !(args instanceof MappingNode)) {
-            if (wantedPort == null && isNull(args)) {
-                return;
-            }
+        if (args == null || isNull(args)) {
+            return;
+        }
+        if (!(args instanceof MappingNode argsMap)) {
             throw new UnusableFileException("'args' of the goversbx kit entry is not a mapping - fix it by hand");
         }
-        MappingNode argsMap = (MappingNode) args;
-        Node current = valueOf(argsMap, "daemonPort");
-        String currentPort = scalarValue(current);
-        if (wantedPort == null ? current == null : wantedPort.equals(currentPort)) {
-            return;
-        }
-        boolean entryFlow = entry.getFlowStyle() == FlowStyle.FLOW;
-
-        if (wantedPort != null && current != null) {
-            edits.add(new Edit(t.start(current), t.end(current), "\"" + wantedPort + "\"", 0));
-            findings.add("daemonPort set to " + wantedPort);
-            return;
-        }
-        if (entryFlow || (argsMap != null && argsMap.getFlowStyle() == FlowStyle.FLOW && !(wantedPort == null && argsMap.getValue().size() == 1))) {
-            throw new UnusableFileException("the goversbx kit entry is written in flow style ({...}) - set args.daemonPort"
-                    + (wantedPort == null ? " (remove it)" : " to \"" + wantedPort + "\"") + " by hand");
-        }
-        if (wantedPort == null) {
-            Node argsKey = keyOf(entry, "args");
-            Node first = argsMap.getValue().size() == 1 ? argsKey : keyOf(argsMap, "daemonPort");
-            int end = argsMap.getFlowStyle() == FlowStyle.FLOW ? t.end(argsMap) : t.end(current);
-            if (t.onFirstLineOf(entry, first)) {
-                throw new UnusableFileException("cannot remove args.daemonPort from the goversbx kit entry safely - remove it by hand");
+        List<NodeTuple> tuples = argsMap.getValue();
+        List<Integer> stale = new ArrayList<>();
+        for (int i = 0; i < tuples.size(); i++) {
+            if (tuples.get(i).getKeyNode() instanceof ScalarNode key && REMOVED_ARGS.contains(key.getValue())) {
+                stale.add(i);
+                findings.add(key.getValue() + " removed from the goversbx kit entry (the kit has no such arg any more)");
             }
-            edits.add(new Edit(t.lineStart(t.start(first)), t.afterLine(end), "", 0));
-            findings.add("daemonPort removed (the daemon is on " + DEFAULT_PORT + ")");
+        }
+        if (stale.isEmpty()) {
             return;
         }
-        if (argsMap == null) {
-            String indent = " ".repeat(t.column(t.start(entry.getValue().get(0).getKeyNode())));
-            int at = t.afterLine(t.lastLeafEnd(entry));
-            edits.add(new Edit(at, at, t.newlineIfMissing(t.lastLeafEnd(entry)) + argsLines(indent, wantedPort), 0));
-        } else if (argsMap.getValue().isEmpty()) {
-            throw new UnusableFileException("'args' of the goversbx kit entry is empty - set args.daemonPort to \"" + wantedPort + "\" by hand");
-        } else {
-            String indent = " ".repeat(t.column(t.start(argsMap.getValue().get(0).getKeyNode())));
-            int at = t.afterLine(t.lastLeafEnd(argsMap));
-            edits.add(new Edit(at, at, t.newlineIfMissing(t.lastLeafEnd(argsMap)) + indent + "daemonPort: \"" + wantedPort + "\"\n", 0));
+        boolean argsFlow = argsMap.getFlowStyle() == FlowStyle.FLOW;
+
+        if (stale.size() == tuples.size()) {
+            Node argsKey = keyOf(entry, "args");
+            if (entry.getFlowStyle() == FlowStyle.FLOW) {
+                int index = indexOf(entry, argsKey);
+                edits.add(flowRemoval(t, entry.getValue(), index, index));
+            } else {
+                if (t.onFirstLineOf(entry, argsKey)) {
+                    throw new UnusableFileException("cannot remove 'args' from the goversbx kit entry safely - remove " + REMOVED_ARGS + " there by hand");
+                }
+                int end = argsFlow ? t.end(argsMap) : t.lastLeafEnd(argsMap);
+                edits.add(new Edit(t.lineStart(t.start(argsKey)), t.afterLine(end), "", 0));
+            }
+            return;
         }
-        findings.add("daemonPort set to " + wantedPort);
+        if (argsFlow) {
+            // Neighbours go as one piece: two removals next to each other would overlap.
+            for (int i = 0; i < stale.size(); i++) {
+                int from = stale.get(i);
+                int to = from;
+                while (i + 1 < stale.size() && stale.get(i + 1) == to + 1) {
+                    to = stale.get(++i);
+                }
+                edits.add(flowRemoval(t, tuples, from, to));
+            }
+            return;
+        }
+        for (int index : stale) {
+            Node key = tuples.get(index).getKeyNode();
+            if (t.lineStart(t.start(key)) == t.lineStart(t.start(keyOf(entry, "args")))) {
+                throw new UnusableFileException("cannot remove " + ((ScalarNode) key).getValue() + " from the goversbx kit entry safely - remove it by hand");
+            }
+            edits.add(new Edit(t.lineStart(t.start(key)), t.afterLine(t.lastLeafEnd(tuples.get(index).getValueNode())), "", 0));
+        }
     }
 
-    private String entryLines(String dashIndent, String keyIndent) {
-        String lines = dashIndent + "- source: " + scalar(kitDir) + "\n";
-        return port == DEFAULT_PORT ? lines : lines + argsLines(keyIndent, Integer.toString(port));
+    /** Removes the tuples {@code from..to} of a flow mapping ({...}) together with one separating comma. */
+    private static Edit flowRemoval(Text t, List<NodeTuple> tuples, int from, int to) {
+        if (from > 0) {
+            return new Edit(t.end(tuples.get(from - 1).getValueNode()), t.end(tuples.get(to).getValueNode()), "", 0);
+        }
+        if (to + 1 < tuples.size()) {
+            return new Edit(t.start(tuples.get(0).getKeyNode()), t.start(tuples.get(to + 1).getKeyNode()), "", 0);
+        }
+        throw new UnusableFileException("goversbx cannot empty a flow mapping ({...}) safely - fix the goversbx kit entry by hand");
     }
 
-    private static String argsLines(String indent, String port) {
-        return indent + "args:\n" + indent + "  daemonPort: \"" + port + "\"\n";
+    private static int indexOf(MappingNode mapping, Node key) {
+        for (int i = 0; i < mapping.getValue().size(); i++) {
+            if (mapping.getValue().get(i).getKeyNode() == key) {
+                return i;
+            }
+        }
+        throw new IllegalStateException("key not in its mapping");
+    }
+
+    // ---- the mcp.servers anchor ----
+
+    private void planAnchor(Text t, MappingNode root, String topIndent, List<Edit> edits, StringBuilder appended, List<String> findings) {
+        Node mcp = valueOf(root, "mcp");
+        if (mcp == null) {
+            appended.append(topIndent).append("mcp:\n").append(topIndent).append("  servers:\n").append(anchorLines(topIndent + "    "));
+            findings.add("goversbx MCP entry added");
+            return;
+        }
+        if (isNull(mcp)) {
+            Node key = keyOf(root, "mcp");
+            String indent = " ".repeat(t.column(t.start(key)) + 2);
+            int at = t.afterLine(t.end(key));
+            edits.add(new Edit(at, at, t.newlineIfMissing(t.end(key)) + indent + "servers:\n" + anchorLines(indent + "  "), 0));
+            findings.add("goversbx MCP entry added");
+            return;
+        }
+        if (!(mcp instanceof MappingNode mcpMap)) {
+            throw new UnusableFileException("'mcp' is not a mapping");
+        }
+        boolean mcpFlow = mcpMap.getFlowStyle() == FlowStyle.FLOW;
+        Node servers = valueOf(mcpMap, "servers");
+        if (servers == null) {
+            if (mcpFlow) {
+                int close = t.end(mcpMap) - 1;
+                edits.add(new Edit(close, close, (mcpMap.getValue().isEmpty() ? "" : ", ") + "servers: [" + flowAnchor() + "]", 0));
+            } else {
+                String indent = " ".repeat(t.column(t.start(mcpMap.getValue().get(0).getKeyNode())));
+                int at = t.afterLine(t.lastLeafEnd(mcpMap));
+                edits.add(new Edit(at, at, t.newlineIfMissing(t.lastLeafEnd(mcpMap)) + indent + "servers:\n" + anchorLines(indent + "  "), 0));
+            }
+            findings.add("goversbx MCP entry added");
+        } else if (isNull(servers)) {
+            if (mcpFlow) {
+                throw new UnusableFileException("'mcp' is written in flow style ({...}) with an empty 'servers' - add the goversbx entry by hand: "
+                        + flowAnchor());
+            }
+            Node key = keyOf(mcpMap, "servers");
+            String indent = " ".repeat(t.column(t.start(key)) + 2);
+            int at = t.afterLine(t.end(key));
+            edits.add(new Edit(at, at, t.newlineIfMissing(t.end(key)) + anchorLines(indent), 0));
+            findings.add("goversbx MCP entry added");
+        } else if (servers instanceof SequenceNode sequence) {
+            planServers(t, sequence, edits, findings);
+        } else {
+            throw new UnusableFileException("'mcp.servers' is not a list");
+        }
+    }
+
+    /** The user's other servers are never touched: only entries named {@code goversbx} are ours. */
+    private void planServers(Text t, SequenceNode servers, List<Edit> edits, List<String> findings) {
+        boolean flow = servers.getFlowStyle() == FlowStyle.FLOW;
+        List<MappingNode> ours = new ArrayList<>();
+        for (Node item : servers.getValue()) {
+            if (item instanceof MappingNode mapping && ANCHOR_NAME.equals(scalarValue(valueOf(mapping, "name")))) {
+                ours.add(mapping);
+            }
+        }
+
+        if (ours.isEmpty()) {
+            if (flow) {
+                int close = t.end(servers) - 1;
+                edits.add(new Edit(close, close, (servers.getValue().isEmpty() ? "" : ", ") + flowAnchor(), 0));
+            } else {
+                Node last = servers.getValue().get(servers.getValue().size() - 1);
+                String indent = " ".repeat(t.column(t.dash(servers.getValue().get(0))));
+                int at = t.afterLine(t.lastLeafEnd(last));
+                edits.add(new Edit(at, at, t.newlineIfMissing(t.lastLeafEnd(last)) + anchorLines(indent), 0));
+            }
+            findings.add("goversbx MCP entry added");
+            return;
+        }
+
+        for (MappingNode duplicate : ours.subList(1, ours.size())) {
+            if (flow) {
+                throw new UnusableFileException("'mcp.servers' is a flow list ([...]) with several goversbx entries - remove the extra ones by hand");
+            }
+            edits.add(new Edit(t.lineStart(t.dash(duplicate)), t.afterLine(t.lastLeafEnd(duplicate)), "", 0));
+            findings.add("duplicate goversbx MCP entry removed");
+        }
+
+        MappingNode kept = ours.get(0);
+        boolean inFlow = flow || kept.getFlowStyle() == FlowStyle.FLOW;
+        Node url = valueOf(kept, "url");
+        if (url == null) {
+            if (inFlow) {
+                int close = t.end(kept) - 1;
+                edits.add(new Edit(close, close, ", url: " + quoted(anchorUrl()), 0));
+            } else {
+                String indent = " ".repeat(t.column(t.start(kept.getValue().get(0).getKeyNode())));
+                int at = t.afterLine(t.lastLeafEnd(kept));
+                edits.add(new Edit(at, at, t.newlineIfMissing(t.lastLeafEnd(kept)) + indent + "url: " + anchorUrl() + "\n", 0));
+            }
+            findings.add("goversbx MCP entry URL set to " + anchorUrl());
+            return;
+        }
+        String current = scalarValue(url);
+        if (current == null) {
+            throw new UnusableFileException("'url' of the goversbx MCP entry is not a string - set it by hand: " + anchorUrl());
+        }
+        if (!current.equals(anchorUrl())) {
+            edits.add(new Edit(t.start(url), t.end(url), inFlow ? quoted(anchorUrl()) : anchorUrl(), 0));
+            // sbx refuses an existing sandbox whose declared server changed ("backend registration changed
+            // or was revoked", measured on 0.55.0): say what that means for the user.
+            findings.add("goversbx MCP entry URL set to " + anchorUrl() + " (was " + current
+                    + ") - sandboxes created with the old URL have to be created again");
+        }
+    }
+
+    private String entryLines(String dashIndent) {
+        return dashIndent + "- source: " + scalar(kitDir) + "\n";
+    }
+
+    private String anchorLines(String dashIndent) {
+        return dashIndent + "- name: " + ANCHOR_NAME + "\n" + dashIndent + "  url: " + anchorUrl() + "\n";
+    }
+
+    private String flowAnchor() {
+        return "{name: " + ANCHOR_NAME + ", url: " + quoted(anchorUrl()) + "}";
     }
 
     private static String apply(String original, List<Edit> edits) {
@@ -439,7 +586,7 @@ public final class UserDefaultsEditor {
                 i--;
             }
             if (i < 0 || text.charAt(i) != '-') {
-                throw new UnusableFileException("goversbx cannot locate a 'kits' list item in this layout - fix the goversbx kit entry by hand");
+                throw new UnusableFileException("goversbx cannot locate a list item in this layout - fix the goversbx entry by hand");
             }
             return i;
         }

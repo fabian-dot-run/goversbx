@@ -21,6 +21,14 @@ public interface SbxSandboxListPort {
     }
 
     /**
+     * Every sandbox {@code sbx ls} lists, in any state - or empty when {@code sbx ls} failed, which
+     * must not be read as "no sandbox exists" (the cleanup of removed sandboxes depends on it).
+     */
+    default Optional<List<RunningSandbox>> listAllSandboxes() {
+        return Optional.of(listRunningSandboxes());
+    }
+
+    /**
      * One running sandbox. {@code id} changes when a sandbox is removed and created again under the
      * same name - which also drops its sandbox-scoped secrets - so it is what tells two
      * incarnations of a name apart. May be {@code null} if {@code sbx ls} doesn't report one.

@@ -8,11 +8,15 @@
 #       writes sbxenv.yaml if there is none (init), creates the sandbox with `sbx env create` (sbx
 #       shows its plan and asks; --force approves), registers it with the daemon and attaches with
 #       `sbx env run`. An existing sandbox is just attached. More flags: `goversbx env run ...`.
+#       goversbx serves sandboxes in static MCP mode only, and sbx fixes that mode at creation: an
+#       existing sandbox in dynamic mode has to be removed (`sbx rm NAME`) and created again.
 #   goversbx init [--agent A]
 #       Writes ./sbxenv.yaml (schemaVersion, workspace: .) if the directory has none.
 #   goversbx setup [--agent A] [--check] [--quiet]
-#       Keeps exactly one goversbx kit entry in ~/.sbxenv.yaml (path of this install, daemonPort if
-#       not 8787) and asks once for the default agent. --check only reports (exit 2 on findings).
+#       Keeps exactly one goversbx kit entry (path of this install) and exactly one `mcp.servers`
+#       entry named goversbx (the daemon's setup endpoint, http://127.0.0.1:<sandbox port>/mcp/setup)
+#       in ~/.sbxenv.yaml, and asks once for the default agent. That MCP entry is what makes every
+#       `sbx env` sandbox a static-MCP one. --check only reports (exit 2 on findings).
 #   goversbx start      start the daemon in the background (no-op if already running)
 #   goversbx stop       stop a daemon started by this script
 #   goversbx status     daemon state, ports, log location, state of the user defaults
@@ -21,10 +25,11 @@
 #   goversbx version    installed release version ("dev" in a repo checkout)
 #   goversbx upgrade [NAME] [--refresh] [--exec]
 #       Adds the goversbx kit to a sandbox that already exists (`sbx kit add`, in a terminal: sbx
-#       asks to approve the kit's network rules and recreates the container). Without NAME: the
-#       sandbox whose workspace is the current directory. --refresh re-applies the kit (after an
-#       update). --exec is for sandboxes sbx cannot add a kit to (created by sbx < 0.51, or whose
-#       original kit is gone): network rule, files and registration by hand - lost on recreate.
+#       may ask to approve the kit and recreates the container). Without NAME: the sandbox whose
+#       workspace is the current directory. --refresh re-applies the kit (after an update). --exec
+#       is for sandboxes sbx cannot add a kit to (created by sbx < 0.51, or whose original kit is
+#       gone): files and registration by hand - lost on recreate. A sandbox in dynamic MCP mode is
+#       refused either way: it has to be removed and created again with `goversbx run`.
 #       GOVERSBX_GITLAB_URL (default https://gitlab.com) names the instance for the git helper.
 #   goversbx sbx ARGS   runs `sbx ARGS` - the way to the sbx verbs goversbx has too:
 #                       run, stop, setup, version, help   (e.g. `goversbx sbx stop my-sandbox`)
@@ -34,7 +39,7 @@
 # `goversbx stop` (or `brew services stop goversbx` if Homebrew started it). It runs for real
 # (GOVERSBX_SBX_DRY_RUN=false) unless you set that yourself; every other GOVERSBX_* variable is
 # passed through to it (see README). To remove goversbx from sbx, delete its entry under `kits:`
-# in ~/.sbxenv.yaml.
+# and the `goversbx` entry under `mcp.servers:` in ~/.sbxenv.yaml.
 #
 # Two layouts: installed (Homebrew or the release tarball) runs the native `goversbx-daemon` binary
 # next to this script, with kits in ../share/goversbx/kits; a repo checkout (scripts/goversbx) runs
@@ -43,7 +48,7 @@
 # Knobs: SBX=sbx, GOVERSBX_STATE_DIR=~/.local/state/goversbx
 # (pid file + daemon.log), GOVERSBX_SANDBOX_API_PORT=8787, GOVERSBX_ADMIN_PORT=8788,
 # GOVERSBX_DAEMON_BIN / GOVERSBX_KITS_DIR (override where the daemon binary and the kits are).
-# Needs: sbx >= 0.51, curl; java (21+) only in a repo checkout. bash 3.2 compatible (macOS).
+# Needs: sbx >= 0.55, curl; java (21+) only in a repo checkout. bash 3.2 compatible (macOS).
 
 set -u
 
@@ -205,23 +210,34 @@ admin_token() {
   elif [ -f "$STATE_DIR/admin-token" ]; then cat "$STATE_DIR/admin-token" 2>/dev/null; fi
 }
 
-# Registers a new sandbox's identity secret with the daemon before the agent starts, so its first
-# request needs no "registering it now, please retry" round. Never fails the caller: a problem is
-# one warning line, and the daemon's reactive registration on the first call remains the fallback.
+# Registers a sandbox with the daemon before the agent starts (the daemon adds the sandbox's
+# `goversbx-<name>` entry to sbx's MCP gateway and loads it), so the agent finds the goversbx tools
+# without calling `goversbx_setup` first. A problem reaching the daemon is one warning line and
+# status 0: the agent's `goversbx_setup` call remains the fallback. When the daemon answers that it
+# did NOT register the sandbox (e.g. dynamic MCP mode), its reason is printed and the status is 2.
 #   $1 = sandbox name
 register_sandbox() {
-  local name="$1" token code
+  local name="$1" token answer code result line
+  local later="the agent's goversbx_setup call will register it"
   token="$(admin_token)"
-  [ -n "$token" ] || { say "WARNING: no admin token in $STATE_DIR - $name not registered now (it will be on the agent's first call)"; return 0; }
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST -H "Authorization: Bearer $token" \
+  [ -n "$token" ] || { say "WARNING: no admin token in $STATE_DIR - $name not registered now ($later)"; return 0; }
+  # The body, then the status on a line of its own.
+  answer="$(curl -s -w '\n%{http_code}' --max-time 60 -X POST -H "Authorization: Bearer $token" \
     "$ADMIN/api/sandboxes/$name/register" 2>/dev/null)"
-  [ "$code" = 200 ] || say "WARNING: could not register $name with the daemon (HTTP ${code:-none}) - it will be registered on the agent's first call"
-  return 0
+  code="$(printf '%s\n' "$answer" | tail -n 1)"
+  [ "$code" = 200 ] || { say "WARNING: could not register $name with the daemon (HTTP ${code:-none}) - $later"; return 0; }
+  result="$(printf '%s\n' "$answer" | sed '$d' | sbx_json registration 2>/dev/null)" \
+    || { say "WARNING: could not read the daemon's answer to registering $name - $later"; return 0; }
+  [ "$(printf '%s\n' "$result" | head -n 1)" = "applied=false" ] || return 0
+  # Only a refusal is printed: the output of a successful registration is not for the terminal.
+  say "the daemon did not register $name:"
+  printf '%s\n' "$result" | sed 1d | while IFS= read -r line; do say "  $line"; done
+  return 2
 }
 
 # ---- user defaults, project file, sbx env (spec 0003 slice 3) ----
 
-MIN_SBX="0.51"
+MIN_SBX="0.55"
 KIT_DIR="$KITS_DIR/goversbx"
 
 # The file and JSON work lives in the daemon binary (`goversbx-daemon config|sbx-json ...`); no
@@ -244,15 +260,21 @@ valid_agent() { # $1 = name
   case "$1" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._/:@-]*) return 1 ;; esac
 }
 
-require_sbx() { # sbx on PATH and new enough for v3 kits and `sbx env`
-  local raw v major minor
+# sbx on PATH and new enough: since 0.55.0 the sbx proxy no longer puts host-held secrets into
+# plain-HTTP requests, which is how goversbx <= 0.7.0 told sandboxes apart; from 0.8.0 on goversbx
+# goes through sbx's MCP gateway instead and does not keep the old path (spec 0006 slice 1, P11).
+# `sbx version` prints e.g. "sbx version v0.55.0 4e3a1998... (build 46441190749.1)".
+require_sbx() {
+  local raw v full major minor
+  local need="sbx $MIN_SBX.0 or newer is needed" advice="update sbx, or stay on goversbx 0.7.0 (the last release for sbx 0.54 and older)"
   command -v "$SBX" >/dev/null 2>&1 || die "'$SBX' not found on PATH"
   raw="$("$SBX" version 2>/dev/null | head -n 1)"
   v="$(printf '%s\n' "$raw" | sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')"
+  full="$(printf '%s\n' "$raw" | sed -n 's/^[^0-9]*\([0-9][0-9.]*[0-9]\).*/\1/p')"
   major="${v%%.*}"; minor="${v#*.}"
-  case "$major$minor" in ""|*[!0-9]*) die "sbx $MIN_SBX or newer is needed, found ${raw:-nothing from '$SBX version'}" ;; esac
+  case "$major$minor" in ""|*[!0-9]*) die "$need, found ${raw:-nothing from '$SBX version'} - $advice" ;; esac
   if [ "$major" -lt "${MIN_SBX%%.*}" ] || { [ "$major" -eq "${MIN_SBX%%.*}" ] && [ "$minor" -lt "${MIN_SBX#*.}" ]; }; then
-    die "sbx $MIN_SBX or newer is needed, found $v"
+    die "$need, found ${full:-$v} - $advice"
   fi
 }
 
@@ -269,7 +291,9 @@ ask_agent() { # prints the answer; only called on a terminal
   done
 }
 
-# Keeps the goversbx kit entry (and, once, the default agent) in ~/.sbxenv.yaml.
+# Keeps the goversbx kit entry, the goversbx `mcp.servers` entry (the anchor that makes `sbx env`
+# sandboxes static; its URL carries the daemon's sandbox port) and, once, the default agent in
+# ~/.sbxenv.yaml.
 #   $1 = agent or "", $2 = "check" or "", $3 = "quiet" or ""
 # Returns the config command's status: 0 ok, 1 unusable file, 2 findings (check), 3 no agent.
 setup_defaults() {
@@ -355,16 +379,22 @@ run_sandbox() {
   sandbox="$(printf '%s\n' "$plan" | sed -n 's/^ *Name:  *\([^ ]*\) *$/\1/p' | head -n 1)"
 
   if [ -z "$sandbox" ]; then
-    say "WARNING: could not read the sandbox name from 'sbx env plan' - it will be registered on the agent's first call"
+    say "WARNING: could not read the sandbox name from 'sbx env plan' - the agent's goversbx_setup call will register it"
   elif ! sandbox_exists "$sandbox"; then
-    # New sandbox: create -> register -> attach, so the identity secret is in place before the
+    # New sandbox: create -> register -> attach, so its gateway registration is loaded before the
     # agent starts. sbx shows its plan here and asks for approval on a terminal.
     "$SBX" env create ${name:+--name "$name"} ${force:+--force} || exit $?
     register_sandbox "$sandbox"
-  elif facts="$(sandbox_facts "$sandbox")" && [ "$(field "$facts" kit)" = none ]; then
-    # It was created without the kit (plain sbx, or before `goversbx setup`); sbx env does not add
-    # a kit to an existing sandbox.
-    say "$sandbox has no goversbx kit - add it with: goversbx upgrade $sandbox"
+  elif facts="$(sandbox_facts "$sandbox")"; then
+    if [ "$(field "$facts" mcp_mode)" = dynamic ]; then
+      # Created by a plain sbx, or before `goversbx setup` wrote the MCP entry. It is attached all
+      # the same - the user may want to get things out of it first.
+      say_dynamic "$sandbox"
+    elif [ "$(field "$facts" kit)" = none ]; then
+      # It was created without the kit (plain sbx, or before `goversbx setup`); sbx env does not
+      # add a kit to an existing sandbox.
+      say "$sandbox has no goversbx kit - add it with: goversbx upgrade $sandbox"
+    fi
   fi
   exec "$SBX" env run ${name:+--name "$name"} ${force:+--force} "$@"
 }
@@ -376,12 +406,24 @@ sbx_json() { daemon_tool sbx-json "$@"; }
 # One field of `sbx-json sandbox` output. $1 = the output, $2 = key
 field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }
 
-# What sbx knows about one sandbox, as key=value lines (kit=this|other|none, sessions=, env=, ...).
+# What sbx knows about one sandbox, as key=value lines (kit=this|other|none, sessions=, env=, ...,
+# then mcp_mode=static|dynamic|unknown and one mcp_server= per attached MCP server).
 # Fails without output when sbx or its JSON cannot be read.   $1 = sandbox name
 sandbox_facts() {
-  local json
+  local json facts mcp
   json="$("$SBX" inspect "$1" --format json 2>/dev/null)" || return 1
-  printf '%s\n' "$json" | sbx_json sandbox --kit-dir "$KIT_DIR" 2>/dev/null
+  facts="$(printf '%s\n' "$json" | sbx_json sandbox --kit-dir "$KIT_DIR" 2>/dev/null)" || return 1
+  mcp="$(printf '%s\n' "$json" | sbx_json mcp 2>/dev/null)" || return 1
+  printf '%s\n%s\n' "$facts" "$mcp"
+}
+
+# What the user of a sandbox goversbx cannot serve has to know (spec 0006 slice 1, P7).  $1 = name
+say_dynamic() {
+  say "$1 is in dynamic MCP mode - goversbx only serves sandboxes in static MCP mode"
+  say "  (in dynamic mode an agent can attach any MCP server registered on the host, another sandbox's goversbx entry included)."
+  say "  sbx fixes the MCP mode when a sandbox is created, so $1 has to be removed and created again:"
+  say "    sbx rm $1      then, in its project directory:   goversbx run"
+  say "  What lives only inside the sandbox is lost; the workspace is not."
 }
 
 kit_word() { # $1 = facts
@@ -393,21 +435,20 @@ kit_word() { # $1 = facts
   esac
 }
 
-# The fallback for a sandbox sbx cannot add a kit to: the same three things the kit does, done by
-# hand from outside - network rule, the kit's payload, the registration script.   $1 = sandbox name
+# The fallback for a sandbox sbx cannot add a kit to: what the kit does, done by hand from outside -
+# the kit's payload and its setup script (skill, agent rule, git helper). No network rule: sandboxes
+# do not call the daemon any more.   $1 = sandbox name
 upgrade_by_exec() {
   local name="$1" share="/home/agent/.local/share"
   say "adding goversbx to $name without the kit: sbx inspect will not show it, there is no agent context,"
   say "and it is gone when the sandbox is recreated (then: goversbx run in its project)"
-  "$SBX" policy allow network "localhost:$SANDBOX_API_PORT" --sandbox "$name" || exit $?
   "$SBX" exec "$name" sh -c "mkdir -p $share && rm -rf $share/goversbx" || exit $?
   "$SBX" cp "$KIT_DIR/stage/usr/share/goversbx" "$name:$share/goversbx" || exit $?
   # sbx cp keeps the host file's mode and may not make the agent the owner (seen on macOS: a 0600
   # source file ends up unreadable for the agent). In the kit the dockerfile's --chmod does this.
   "$SBX" exec -u root "$name" chmod -R a+rX "$share/goversbx" || exit $?
   # GOVERSBX_GITLAB_URL: the instance for the git credential helper, the script's default otherwise.
-  "$SBX" exec -e "GOVERSBX_DAEMON_HOST=host.docker.internal" -e "GOVERSBX_DAEMON_PORT=$SANDBOX_API_PORT" \
-    ${GOVERSBX_GITLAB_URL:+-e "GOVERSBX_GITLAB_URL=$GOVERSBX_GITLAB_URL"} \
+  "$SBX" exec ${GOVERSBX_GITLAB_URL:+-e "GOVERSBX_GITLAB_URL=$GOVERSBX_GITLAB_URL"} \
     "$name" sh "$share/goversbx/register-mcp.sh" || exit $?
 }
 
@@ -443,6 +484,11 @@ upgrade_sandbox() {
 
   facts="$(sandbox_facts "$name")" || die "cannot tell what sandbox '$name' has ('$SBX inspect $name --format json' gave nothing usable) - nothing done"
   kit="$(field "$facts" kit)"; sessions="$(field "$facts" sessions)"
+  # Before anything is changed: no kit and no registration can make a dynamic sandbox servable.
+  if [ "$(field "$facts" mcp_mode)" = dynamic ]; then
+    say_dynamic "$name"
+    exit 1
+  fi
 
   if [ -n "$by_exec" ]; then
     upgrade_by_exec "$name"
@@ -452,12 +498,8 @@ upgrade_sandbox() {
       other) say "$name has the goversbx kit from $(field "$facts" kit_path) - replacing it with this install's" ;;
     esac
     [ "${sessions:-0}" -le 0 ] || say "$name is running with $sessions session(s) - the upgrade recreates its container"
-    [ "$kit" != none ] || [ -t 0 ] || say "sbx will ask to approve the kit's network rules - run this in a terminal"
-    if [ "$SANDBOX_API_PORT" = 8787 ]; then
-      "$SBX" kit add "$name" "$KIT_DIR"; rc=$?
-    else
-      "$SBX" kit add "$name" "$KIT_DIR" --kit-arg "goversbx.daemonPort=$SANDBOX_API_PORT"; rc=$?
-    fi
+    [ "$kit" != none ] || [ -t 0 ] || say "sbx may ask to approve the kit - run this in a terminal"
+    "$SBX" kit add "$name" "$KIT_DIR"; rc=$?
     if [ "$rc" -ne 0 ]; then
       say "if sbx refused the sandbox itself (too old, its original kit gone): goversbx upgrade $name --exec  (works without the kit; lost on recreate)"
       exit "$rc"
@@ -467,12 +509,12 @@ upgrade_sandbox() {
   fi
 
   start_daemon || exit 1
-  register_sandbox "$name"
+  register_sandbox "$name" || exit 1
   say "$name has goversbx now"
 }
 
 usage() {
-  sed -n '2,46p' "$SELF" | sed 's/^# \{0,1\}//'
+  sed -n '2,51p' "$SELF" | sed 's/^# \{0,1\}//'
 }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift

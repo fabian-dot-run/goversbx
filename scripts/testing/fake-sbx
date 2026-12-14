@@ -4,13 +4,21 @@
 #   FAKE_SBX_STATE=$(mktemp -d) SBX=scripts/testing/fake-sbx SANDBOX_DAEMON_HOST=localhost \
 #     SKIP_CLAUDE=1 scripts/e2e-claude.sh
 #
-# "Sandboxes" are just names; `exec` runs locally. Simulates proxy placeholder substitution:
+# "Sandboxes" are just names; `exec` runs locally. Simulates the proxy placeholder substitution of
+# goversbx <= 0.7.0 (still what scripts/e2e-*.sh steps 3-4b use; identity itself goes through the
+# MCP gateway since 0.8.0, see "MCP mode" below):
 # once `secret set-custom --sandbox N ... --placeholder P --value-stdin` (or `--value V`) ran, `exec N` sees PLACEHOLDER=V
 # (FAKE_SBX_NO_SUBSTITUTION=1 simulates the proxy not substituting, FAKE_SBX_PLACEHOLDER_KEYED=1
 # simulates all sandboxes sharing one secret because they share the placeholder). Reachability probes
 # (`curl -w %{http_code} https://HOST`) are answered from the recorded policy (200 if allowed for that
 # sandbox, else 403), so no real blocked requests - and no approval prompts on the host - are made.
 # Keep SKIP_CLAUDE=1: the Claude step would modify the real ~/.claude.json of whoever runs it.
+#
+# MCP mode (sbx >= 0.55, spec 0006): `create --static-mcp X` and an `sbx env` sandbox whose merged
+# environment has an `mcp:` block are static, every other sandbox is dynamic; sbx fixes that at
+# creation. `inspect` reports it as "mcp_mode" with the attached servers in "mcp_servers" (the
+# environment's `- name:` entries plus what `mcp load NAME --sandbox S` added).
+# FAKE_SBX_MCP_MODE=static|dynamic overrides what `inspect` says.
 STATE="${FAKE_SBX_STATE:?}"
 mkdir -p "$STATE"
 touch "$STATE/sandboxes"
@@ -31,6 +39,7 @@ case "$cmd" in
         --kit) ls "$2"/*.yaml >/dev/null 2>&1 || { echo "error: no kit descriptor in $2"; exit 1; }; kits="${kits:-}$2
 "; shift 2 ;;
         --kit-arg) shift 2 ;;
+        --static-mcp) mcp_mode=static; shift 2 ;;
         -*) shift ;;
         *) if [ -z "$agent" ]; then agent="$1"; elif [ -z "$ws" ]; then ws="$1"; fi; shift ;;
       esac
@@ -42,6 +51,7 @@ case "$cmd" in
     echo "$name" >> "$STATE/sandboxes"
     # What `ls` and `inspect` report about it: its workspace and its mixin kits.
     echo "${ws:-$PWD}" > "$STATE/ws-$name"; printf '%s' "${kits:-}" > "$STATE/kits-$name"
+    echo "${mcp_mode:-dynamic}" > "$STATE/mcp-$name"; : > "$STATE/mcpservers-$name"
     echo "✓ Created sandbox $name" ;;
   kit)
     case "$1" in
@@ -61,12 +71,15 @@ case "$cmd" in
     # `inspect NAME --format json`, the fields the launcher reads. FAKE_SBX_SESSIONS=n: attached
     # sessions; FAKE_SBX_INSPECT_FAIL=1: sbx cannot answer.
     name="$1"
-    [ -z "${FAKE_SBX_INSPECT_FAIL:-}" ] && grep -qx "$name" "$STATE/sandboxes" || { echo "error: sandbox \"$name\" not found"; exit 1; }
+    [ -z "${FAKE_SBX_INSPECT_FAIL:-}" ] && grep -qx "$name" "$STATE/sandboxes" || { echo "error: sandbox '$name' not found"; exit 1; }
     printf '{"name":"%s","agent":"claude","kits":["docker.io/sbx/claude@sha256:0"' "$name"
     while read -r k; do [ -z "$k" ] || printf ',"%s"' "$k"; done < "$STATE/kits-$name"
     ws="$(cat "$STATE/ws-$name")"
     printf '],"state":"stopped","created_version":"v0.53.0","sessions":%s,"workspace":"%s","host_mounts":[{"host_path":"%s"}' "${FAKE_SBX_SESSIONS:-0}" "$ws" "$ws"
     [ ! -f "$STATE/env-$name" ] || printf ',{"host_path":"%s/sbxenv.yaml","read_only":true}' "$ws"
+    printf '],"mcp_mode":"%s","mcp_servers":[' "${FAKE_SBX_MCP_MODE:-$(cat "$STATE/mcp-$name" 2>/dev/null || echo dynamic)}"
+    first=1; touch "$STATE/mcpservers-$name"
+    while read -r m; do [ -n "$m" ] || continue; [ $first = 1 ] || printf ','; first=0; printf '"%s"' "$m"; done < "$STATE/mcpservers-$name"
     echo ']}' ;;
   cp) echo "copied $1 to $2" ;;
   ls)
@@ -95,7 +108,7 @@ case "$cmd" in
     env "${envs[@]}" $sub "$@" ;;
   rm) echo "removed" ;;
   stop) echo "stopped $*" ;;
-  version) echo "sbx version v${FAKE_SBX_VERSION:-0.53.0} fake" ;;
+  version) echo "sbx version v${FAKE_SBX_VERSION:-0.55.0} 4e3a1998 (build fake)" ;;
   --help) echo "fake sbx help" ;;
   env)
     # `sbx env plan|create|run|rm` for the launcher tests: the environment is ./sbxenv.yaml merged
@@ -118,6 +131,12 @@ case "$cmd" in
       done
     }
     [ -f sbxenv.yaml ] || [ -f "$HOME/.sbxenv.yaml" ] || { echo "error: no sbxenv.yaml found at $PWD/sbxenv.yaml"; exit 1; }
+    # The MCP side of the merged environment: any `mcp:` block makes the sandbox static, and its
+    # `- name:` entries are the attached servers.   $1 = sandbox name
+    record_mcp() {
+      if grep -q '^mcp:' "$HOME/.sbxenv.yaml" sbxenv.yaml 2>/dev/null; then echo static; else echo dynamic; fi > "$STATE/mcp-$1"
+      sed -n '/^mcp:/,/^[^ #]/s/^ *- *name: *\([^ #]*\).*/\1/p' "$HOME/.sbxenv.yaml" sbxenv.yaml 2>/dev/null > "$STATE/mcpservers-$1"
+    }
     agent="$(field agent)"
     [ -n "$agent" ] || { echo "error: invalid $PWD/sbxenv.yaml: agent is required"; exit 1; }
     [ -n "$name" ] || name="$(sed -n 's/^name: *\([^ #]*\).*/\1/p' sbxenv.yaml 2>/dev/null | head -n 1)"
@@ -139,9 +158,10 @@ case "$cmd" in
         # The kits of the merged environment: every `- source:` / plain entry of both files.
         echo "$PWD" > "$STATE/ws-$name"; : > "$STATE/env-$name"
         sed -n 's/^ *- *\(source: *\)\{0,1\}\([^ #]*kits\/[^ #]*\).*/\2/p' "$HOME/.sbxenv.yaml" sbxenv.yaml 2>/dev/null > "$STATE/kits-$name"
+        record_mcp "$name"
         echo "✓ Created sandbox $name" ;;
       run)
-        grep -qx "$name" "$STATE/sandboxes" || { echo "$name" >> "$STATE/sandboxes"; echo "$PWD" > "$STATE/ws-$name"; : > "$STATE/kits-$name"; }
+        grep -qx "$name" "$STATE/sandboxes" || { echo "$name" >> "$STATE/sandboxes"; echo "$PWD" > "$STATE/ws-$name"; : > "$STATE/kits-$name"; record_mcp "$name"; }
         echo "fake sbx env run: attached to $name, agent args: $*" ;;
       rm) grep -vx "$name" "$STATE/sandboxes" > "$STATE/sandboxes.new"; mv "$STATE/sandboxes.new" "$STATE/sandboxes"; echo "removed $name" ;;
       *) echo "fake sbx: unsupported env $sub" >&2; exit 1 ;;
@@ -171,8 +191,33 @@ case "$cmd" in
         done
         if [ -n "${FAKE_SBX_PLACEHOLDER_KEYED:-}" ]; then echo "$v" > "$STATE/secret-shared"; else echo "$v" > "$STATE/secret-$n"; fi
         echo "secret set for $n" ;;
+      set) [ -t 0 ] || cat > /dev/null; echo "secret $1 set" ;;   # the value comes on stdin
       rm) echo "removed secret" ;;
       *) echo "fake sbx: unsupported secret $sub" >&2; exit 1 ;;
+    esac ;;
+  mcp)
+    # The gateway registrations the daemon keeps per sandbox (spec 0006): `add`/`rm` are host-global
+    # and only acknowledged, `load NAME --sandbox S`/`unload` change what `inspect S` lists.
+    sub="$1"; shift
+    reg=""; sandbox=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --sandbox) sandbox="$2"; shift 2 ;;
+        --url|--header) shift 2 ;;
+        -*) shift ;;
+        *) [ -n "$reg" ] || reg="$1"; shift ;;
+      esac
+    done
+    case "$sub" in
+      add) echo "added $reg" ;;
+      rm) echo "removed $reg" ;;
+      ls) echo "[]" ;;
+      load|unload)
+        grep -qx "$sandbox" "$STATE/sandboxes" || { echo "error: sandbox '$sandbox' not found"; exit 1; }
+        { grep -vxF "$reg" "$STATE/mcpservers-$sandbox" 2>/dev/null; [ "$sub" = unload ] || echo "$reg"; } > "$STATE/mcp.new"
+        mv "$STATE/mcp.new" "$STATE/mcpservers-$sandbox"
+        echo "${sub}ed $reg" ;;
+      *) echo "fake sbx: unsupported mcp $sub" >&2; exit 1 ;;
     esac ;;
   *) echo "fake sbx: unsupported $cmd" >&2; exit 1 ;;
 esac

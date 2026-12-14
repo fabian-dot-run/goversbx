@@ -1,7 +1,102 @@
 # Implementation status
 
-Snapshot as of 2026-11-26, newest section first. This is the place to resume from. `docs/plan.md`
+Snapshot as of 2026-12-14, newest section first. This is the place to resume from. `docs/plan.md`
 has the full history and rationale (dated revision sections); `AGENTS.md` has the conventions.
+
+## Release 0.8.0 tagged (2026-12-14)
+
+The user asked for the release with the host checks below still open. `CHANGELOG.md`'s section is
+dated, everything of epic 0006 slice 1 is committed as "Release 0.8.0" and tagged `v0.8.0`; `main`
+and the tag are pushed to `github`, the release workflow builds the native binary and runs the
+contract suite against it on macOS (nothing is published if it fails). `binaryTestNative` could not
+run in the dev sandbox: no GraalVM, and `api.foojay.io` is not allowed. `origin` (git.dhf.sk) was
+not reachable from the sandbox and is not pushed. `v0.7.0` exists only as a local tag - 0.7.0 was
+never published and does not work on sbx 0.55.0; do not push that tag.
+
+The slice stays `implementing` until the host checks in the next section are done.
+
+## sbx 0.55.0 breaks sandbox identity; epic 0006 slice 1 implemented (2026-12-09)
+
+On sbx 0.55.0 no sandbox can be registered with goversbx 0.7.0: the proxy no longer substitutes
+custom secrets over plain HTTP (also to `host.docker.internal`, docker/sbx-releases#931) and only
+in bound headers. Measured in the nested dev sandbox (inner sbx now 0.55.0); details and evidence
+E1-E14 in `docs/specs/0006-mcp-via-sbx-gateway/epic.md`.
+
+**Decided (user, 2026-12-04)**: move to the sbx MCP gateway with one registration per sandbox;
+from the next version only static-MCP sandboxes are served (breaking); no CA on the host; the
+release notes state restrictions, reasons and changes plainly.
+
+**Accepted (user, 2026-12-09)**: slice 1 with all five proposals as written (anchor with
+`goversbx_setup`, detect-and-refuse foreign attachments, sbx >= 0.55.0 only, daemon on
+`127.0.0.1`, version 0.8.0). `docs/specs/0006-mcp-via-sbx-gateway/slice-1.md` is `implementing`.
+
+**Measured 2026-12-09** (nested dev sandbox, results in the slice): M1 (anchor in `~/.sbxenv.yaml`
+makes every project static, merges with project servers), M4 (`sbx kit add` keeps mode and
+registration), M5 (every sandbox name is a valid registration name), the gateway half of M2
+(`tools/list_changed` reaches an open session about a second after the setup call) and M6 (a
+repeated registration needs no sandbox restart: the repeated `sbx mcp load` reconnects the gateway
+with the new secret - P10 got simpler).
+
+**Implemented 2026-12-09, daemon half**:
+
+- `SbxMcpGatewayPort` / `SbxCliMcpGatewayAdapter` replace `SbxCustomSecretPort` and its adapter:
+  `mcp add` + `secret set` (stdin) + `mcp load`, `inspect`, `mcp rm` + `secret rm`.
+- `SandboxIdentityService`: static guard before any sbx write (P2), one token per sandbox name,
+  `refusalFor` on every tool call (dynamic later, foreign attachment - P4), cleanup of removed
+  sandboxes at startup and every `GOVERSBX_IDENTITY_CLEANUP_SECONDS` (P8), problems for the dashboard
+  (`GET /api/sandboxes/problems`, section "Sandboxes that need your attention").
+- `McpContext`: second endpoint `/mcp/setup` with the one tool `goversbx_setup` (P3; counts, no
+  names of other sandboxes). `Main`: bind `127.0.0.1` by default (P5), identity env vars gone (P9).
+- Contract: `GatewayIdentityTest` (S3-S6), `SandboxIdentityTest` (S1, S2, S9); `FakeSbx` answers
+  `inspect` (per sandbox) and `mcp`, and records the stdin of `secret set`.
+- Docs: `CHANGELOG.md` 0.8.0 (the accepted release-notes text), threat model F5, version 0.8.0 in
+  `build.gradle.kts` and `McpContext`.
+
+**Implemented 2026-12-09, kit and launcher half** (S7, S8 in `scripts/testing/test-launcher.sh`):
+
+- `goversbx setup` keeps the anchor `mcp.servers` entry next to the kit entry in `~/.sbxenv.yaml`
+  (follows the port, rewrites 0.7.0's `daemonPort`/`daemonHost` args away, says that a changed URL
+  needs new sandboxes); `setup`, `run` and `upgrade` refuse sbx < 0.55.0; `run`/`upgrade` tell a
+  dynamic sandbox's user to recreate it; no daemon-port plumbing any more.
+- Kit: no network rule, only the `gitlabUrl` arg. `register-mcp.sh` writes no goversbx endpoint,
+  removes the old `goversbx-network` entry, and registers the sandbox's gateway (`mcp-gateway`) for
+  pi, oh-my-pi and Antigravity, which sbx does not wire itself. Skill and agent context reworded.
+- New helper subcommands `goversbx-daemon sbx-json mcp` / `registration`.
+  `scripts/diagnose-substitution.sh` and `scripts/testing/HeaderEcho.java` are deleted.
+
+**e2e suite rewritten and green on real sbx 0.55.0** (nested dev sandbox, 2026-12-09):
+`./gradlew :daemon:e2eTest` - 57 tests, 49 passed, 0 failed, 8 skipped, 16m55s, sandboxes,
+registrations and secrets removed. Sandboxes are created `--static-mcp goversbx --kit ...`, calls go
+through `$MCP_GATEWAY_URL`. New: `ForeignAttachmentTest` (S10), `SandboxLifecycleTest` (S11, P8),
+dynamic-sandbox refusals for `run` and `upgrade`. Skipped: `ClaudeAgentTest` (no Claude credentials
+here), `GitLabCredentialTest` (its own skip logic), `AntigravityKitTest` (6; this sbx has no
+`antigravity` agent). The harness starts the daemon from a per-run copy of the jar - a build
+running next to the suite replaced the jar under a running daemon once.
+
+**Three daemon bugs the first e2e run found, fixed** (details in the slice, "Found by the e2e suite"):
+the `GET` stream sent no headers until its first event and the gateway hung on it
+(`HeaderFlushingServlet`, contract test); registering inside the call that carried an unknown token
+deadlocked with `sbx mcp load` (the pass now runs behind the answer, `requestRegistration`); sbx was
+called without a timeout (120 s now, output to a file). S9 is amended: after a daemon restart a call
+can fail once with the gateway's "session not found" until its next ping (10 s).
+
+`./gradlew build` on the merged tree is green (unit, contract 106, launcher, kit packaging).
+`README.md`, `AGENTS.md`, `CHANGELOG.md` (0.8.0) and the threat model (F5) describe the new design.
+Nothing is committed.
+
+**Not verified - needs the host:**
+
+- M3: E1, E5, E10 on macOS.
+- M2: a real `claude -p` turn that picks the tools up after `goversbx_setup`
+  (`GOVERSBX_E2E_AGENTS=claude ./gradlew :daemon:e2eTest` runs `ClaudeAgentTest`).
+- pi, oh-my-pi and Antigravity through the gateway entry the kit writes at startup (the install
+  hook does not see `$MCP_GATEWAY_URL`); the agy permission rules `mcp(mcp-gateway/<tool>)`.
+- `scripts/e2e-*.sh` were only edited mechanically; their steps 3-4b still call the daemon directly
+  and fail against 0.8.0 until rewritten. `scripts/testing/record-client-fixtures.sh` still
+  registers `goversbx-network` directly.
+- The native binary: `./gradlew :daemon:binaryTestNative` was not run after these changes.
+
+**Next**: host run (above); the tag was pushed without it on 2026-12-14.
 
 ## Release 0.7.0 prepared (2026-11-26)
 

@@ -16,6 +16,10 @@ import java.util.List;
  *     stdout: NAME&lt;TAB&gt;AGENT&lt;TAB&gt;STATUS per sandbox with DIR itself among its workspaces
  * sbx-json sandbox --kit-dir DIR                          &lt; sbx inspect NAME --format json
  *     stdout: name=, kit=this|other|none, [kit_path=], created_version=, state=, sessions=, env=
+ * sbx-json mcp                                            &lt; sbx inspect NAME --format json
+ *     stdout: mcp_mode=static|dynamic|unknown, then mcp_server=NAME per attached server
+ * sbx-json registration                                   &lt; the daemon's answer to .../register
+ *     stdout: applied=true|false, then the daemon's output text
  * exit 0, or 1 with a line on stderr when the input is not what sbx is expected to print
  * </pre>
  */
@@ -63,6 +67,8 @@ public final class SbxJsonCommand {
                     }
                     lines = SbxJson.sandbox(input(), kitDir);
                 }
+                case "mcp" -> lines = SbxJson.mcp(input());
+                case "registration" -> lines = SbxJson.registration(input());
                 default -> throw new IllegalArgumentException("unknown subcommand " + args.get(0));
             }
             lines.forEach(out::println);
@@ -71,6 +77,8 @@ public final class SbxJsonCommand {
             err.println("goversbx-daemon sbx-json: " + e.getMessage());
             err.println("usage: sbx-json workspace-sandboxes --dir DIR [--dir DIR...]   < sbx ls --format json");
             err.println("       sbx-json sandbox --kit-dir DIR                          < sbx inspect NAME --format json");
+            err.println("       sbx-json mcp                                            < sbx inspect NAME --format json");
+            err.println("       sbx-json registration                                   < the daemon's answer to .../register");
             return 1;
         } catch (SbxJson.UnreadableException | IOException e) {
             err.println(e.getMessage());

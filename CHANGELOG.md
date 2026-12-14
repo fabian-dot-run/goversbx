@@ -4,6 +4,66 @@ All notable changes to goversbx. The section of a release is what `gh release cr
 its notes (`scripts/release-notes.sh`), and what `brew info goversbx` points at. Format after
 [Keep a Changelog](https://keepachangelog.com/); versions follow semver (0.x: minor = feature).
 
+## 0.8.0 - 2026-12-14
+
+### Breaking: goversbx now needs sbx 0.55.0 or newer and static-MCP sandboxes
+
+**What changes**
+
+- goversbx's tools reach the agent through sbx's own MCP gateway (the `mcp-gateway` server every
+  sbx agent already has). The kit no longer writes a `goversbx-network` entry into Claude Code,
+  opencode, pi, oh-my-pi or Antigravity, and removes the one it wrote before. For pi, oh-my-pi and
+  Antigravity, which sbx does not wire itself, it registers the gateway instead.
+- Each sandbox gets its own entry `goversbx-<sandbox>` in `sbx mcp ls`, plus one shared entry
+  `goversbx`. `goversbx setup` adds the shared entry to `~/.sbxenv.yaml`. The shared entry has one
+  tool, `goversbx_setup`: an agent that does not see `request_network_access` yet calls it once,
+  and the tools appear a moment later.
+- The daemon listens on `127.0.0.1` only; sandboxes no longer call it, and the kit no longer
+  opens the daemon port in the sandbox's network policy. The kit arguments `daemonHost` and
+  `daemonPort` are gone.
+- `goversbx setup` rewrites the kit entry an earlier version wrote into `~/.sbxenv.yaml`: its
+  `daemonPort`/`daemonHost` arguments go, others (`gitlabUrl`) stay.
+- `goversbx upgrade --exec` no longer adds a network rule for the daemon port to the sandbox.
+- For Antigravity the kit allows the goversbx tools by name on the gateway
+  (`mcp(mcp-gateway/<tool>)`) instead of `mcp(goversbx-network/*)`.
+- When a sandbox is removed, the daemon removes its entry and the entry's secret from sbx.
+- The dashboard has a section "Sandboxes that need your attention" for sandboxes goversbx refuses
+  to serve, with the command that fixes each.
+- Removed: `GOVERSBX_IDENTITY_TARGET_HOST`, `GOVERSBX_IDENTITY_ENV_VAR`,
+  `GOVERSBX_IDENTITY_PLACEHOLDER` and `scripts/diagnose-substitution.sh`.
+
+**Why**
+
+- sbx 0.55.0 stopped putting host-held secrets into plain-HTTP requests. goversbx used exactly
+  that to tell sandboxes apart, so on sbx 0.55.0 no sandbox could be registered with goversbx
+  0.7.0 ("registering it now, please retry", forever).
+- Serving the daemon over HTTPS instead would need a certificate authority installed on your
+  machine. goversbx will not do that.
+- Through the gateway, the identity of a sandbox is decided on the host and never passes through
+  the sandbox.
+
+**Restrictions**
+
+- **Static MCP mode only.** In sbx's dynamic mode an agent can attach any MCP server registered
+  on the host - including another sandbox's goversbx entry - and act in its name. goversbx
+  therefore refuses sandboxes in dynamic mode. Sandboxes created by `goversbx run` or `sbx env`
+  after `goversbx setup` are static. In a static sandbox the agent cannot add MCP servers by
+  itself (`mcp-find`, `mcp-add`); you add them from the host with `sbx mcp load`.
+- **Existing sandboxes must be recreated.** sbx fixes the MCP mode when a sandbox is created.
+  `goversbx run` and `goversbx upgrade` say so when they meet a dynamic sandbox. What lives only
+  inside the old sandbox is lost; the workspace is not.
+- **Other dynamic sandboxes on the same machine** (for example from a plain `sbx run`) can still
+  attach a goversbx entry. goversbx detects this on every request, refuses it and shows in the
+  dashboard which sandbox holds whose entry. Nothing is approved or granted in that state.
+- **sbx 0.54 and older are no longer supported.** `goversbx setup`, `run` and `upgrade` refuse
+  them. Stay on goversbx 0.7.0 with sbx <= 0.54.1 if you cannot update sbx.
+
+**What to do**
+
+1. Update sbx to 0.55.0 or newer, then goversbx.
+2. Run `goversbx setup` once.
+3. In each project: remove the old sandbox (`sbx rm <name>`) and start again with `goversbx run`.
+
 ## 0.7.0 - 2026-11-26
 
 ### Added

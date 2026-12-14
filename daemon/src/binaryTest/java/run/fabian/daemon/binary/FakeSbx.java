@@ -19,10 +19,13 @@ final class FakeSbx {
     private static final String SCRIPT = """
             #!/bin/sh
             d="$(cd "$(dirname "$0")" && pwd)"
-            # `secret set-custom --value-stdin` gets its value on stdin; record it next to the argv.
-            case " $* " in *" --value-stdin "*) stdin=" <stdin:$(cat)>" ;; *) stdin="" ;; esac
+            # `secret set-custom --value-stdin` and `secret set NAME` get their value on stdin; record
+            # it next to the argv.
+            case " $* " in *" --value-stdin "*|" secret set "*) stdin=" <stdin:$(cat)>" ;; *) stdin="" ;; esac
             printf '%s\\n' "$*$stdin" >> "$d/calls.log"
-            case "$1" in ls|secret|policy) cmd="$1" ;; *) cmd=other ;; esac
+            case "$1" in ls|secret|policy|inspect|mcp) cmd="$1" ;; *) cmd=other ;; esac
+            # `inspect <name>` answers per sandbox when a test said so.
+            [ "$cmd" = inspect ] && [ -f "$d/inspect-$2.out" ] && cmd="inspect-$2"
             [ -f "$d/$cmd.out" ] && cat "$d/$cmd.out"
             exit "$(cat "$d/$cmd.exit" 2>/dev/null || echo 0)"
             """;
@@ -43,6 +46,9 @@ final class FakeSbx {
             sbx.respond("ls", 0, "[]");
             sbx.respond("secret", 0, "secret set");
             sbx.respond("policy", 0, "Added rule (fake sbx)");
+            sbx.respond("mcp", 0, "ok (fake sbx)");
+            // Every sandbox is static with only the anchor attached, unless a test says otherwise.
+            sbx.respond("inspect", 0, inspectJson("static", "goversbx"));
             return sbx;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -64,7 +70,7 @@ final class FakeSbx {
         return respond("ls", 0, json);
     }
 
-    /** `command` is the first sbx argument: ls, secret or policy. */
+    /** `command` is the first sbx argument: ls, secret, policy, inspect or mcp. */
     FakeSbx respond(String command, int exitCode, String output) {
         try {
             Files.writeString(dir.resolve(command + ".out"), output);
@@ -75,19 +81,27 @@ final class FakeSbx {
         }
     }
 
+    /** `sbx inspect <name> --format json` answers with this MCP mode and these attached servers. */
+    FakeSbx inspect(String sandboxName, String mode, String... servers) {
+        return respond("inspect-" + sandboxName, 0, inspectJson(mode, servers));
+    }
+
+    private static String inspectJson(String mode, String... servers) {
+        return "{\"mcp_gateway\":true,\"mcp_mode\":\"%s\",\"mcp_servers\":[%s],\"sessions\":0}".formatted(mode,
+                Arrays.stream(servers).map(server -> "\"" + server + "\"").collect(Collectors.joining(",")));
+    }
+
     /**
-     * The identity token (what {@code --value-stdin} read) from the most recent
-     * {@code secret set-custom --sandbox <name> ... --placeholder <identity placeholder>} call, or null
-     * if there was none. Lets a test learn the token the daemon minted for a sandbox - the same value
-     * the sbx proxy would then substitute into that sandbox's identity header. Other secrets of the
-     * sandbox (e.g. a credential's) are skipped.
+     * The identity token (what {@code secret set} read on stdin) from the most recent
+     * {@code secret set mcp:goversbx-<name>:token} call, or null if there was none. Lets a test learn
+     * the token the daemon minted for a sandbox - the value the sbx gateway then sends in that
+     * sandbox's identity header.
      */
     String tokenFor(String sandboxName) {
-        String marker = "secret set-custom --sandbox " + sandboxName + " ";
-        String identity = " --placeholder " + DaemonProcess.PLACEHOLDER + " ";
+        String marker = "secret set mcp:goversbx-" + sandboxName + ":token ";
         String token = null;
         for (String call : calls()) {
-            if (call.startsWith(marker) && call.contains(identity)) {
+            if (call.startsWith(marker)) {
                 String value = stdinOf(call);
                 if (value != null) {
                     token = value;

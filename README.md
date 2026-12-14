@@ -5,19 +5,23 @@ network access to a specific host, with a human approving or denying the request
 local web UI. On approval, the daemon - which runs entirely outside every sandbox - shells out to
 the `sbx` CLI to actually grant it (`sbx policy allow network <host> --sandbox <name>`).
 
-The daemon also serves the MCP protocol surface sandboxes talk to, over HTTP, the same way the
-platform's own `mcp-gateway` does - there is no process or jar running inside the sandbox at all.
+The daemon also serves the MCP tools, over HTTP on `127.0.0.1`. No sandbox calls it: the tools reach
+an agent through sbx's own MCP gateway (the `mcp-gateway` server sbx gives its agents), where the
+daemon registers one entry per sandbox, `goversbx-<sandbox>`. Which sandbox a call comes from is
+decided on the host and never passes through the sandbox - there is no process or jar running inside
+the sandbox at all. This needs **sbx 0.55.0 or newer**, and goversbx serves only sandboxes in
+**static MCP mode** (see "Sandbox identity").
 
-See [`docs/plan.md`](docs/plan.md) for the full design and rationale, including the 2026-10-14
-revisions that moved the MCP server into the daemon and added verified sandbox identity via
-`sbx secret set-custom`.
+See [`docs/plan.md`](docs/plan.md) for the full design and rationale, and
+[`docs/specs/0006-mcp-via-sbx-gateway/`](docs/specs/0006-mcp-via-sbx-gateway/epic.md) for why
+identity moved to the gateway in 0.8.0.
 
 ## Modules
 
 | Module        | Runs where              | Purpose                                                             |
 |---------------|--------------------------|-----------------------------------------------------------------------|
 | `daemon`      | host, outside sandboxes | Everything: the approval workflow, the MCP endpoint, and sandbox-identity registration, as three bounded contexts (see below) |
-| `sandbox-kit` | inside each sandbox, via sbx | one sbx v3 mixin kit for every agent (Claude Code, opencode, pi, oh-my-pi, Antigravity CLI `agy`): registers the daemon's MCP endpoint, allows the sandbox to reach it, and brings the skill |
+| `sandbox-kit` | inside each sandbox, via sbx | one sbx v3 mixin kit for every agent (Claude Code, opencode, pi, oh-my-pi, Antigravity CLI `agy`): brings the skill and the agent instructions, and points pi, oh-my-pi and agy at the sandbox's MCP gateway |
 
 ### Inside `daemon`: bounded contexts, hexagonal layering
 
@@ -28,13 +32,16 @@ revisions that moved the MCP server into the daemon and added verified sandbox i
   may depend on.
 - `mcp` - pure MCP-protocol translation against `networkaccess.api`. Has no domain of its own by
   design; it exists purely to adapt MCP tool calls into calls on the published API.
-- `sandboxidentity` - registers a sandbox's proxy-verified identity secret (`sbx secret
-  set-custom`), reactively: the first time `mcp` sees a request whose sandbox-name header is still
-  the raw, unsubstituted placeholder, it calls `sandboxidentity.api.SandboxIdentityApi` (the one
-  thing `mcp` is allowed to depend on here), which lists every running sandbox via `sbx ls` and
-  registers any this daemon process doesn't know about yet. No operator step required for a new
-  sandbox's normal startup - an admin-only `POST /api/sandboxes/{name}/register` endpoint remains
-  for pre-warming one manually.
+- `sandboxidentity` - gives each sandbox its own registration in the sbx MCP gateway
+  (`goversbx-<sandbox>`: `sbx mcp add`, `sbx secret set`, `sbx mcp load`) and resolves the token a
+  call carries back to its sandbox. Only sandboxes in static MCP mode are registered; on every tool
+  call it checks that the sandbox is still static and that no other sandbox holds its registration;
+  registrations of removed sandboxes are taken out of sbx again. Registration is reactive: the
+  `goversbx_setup` tool, or a call whose token `mcp` cannot resolve, goes through
+  `sandboxidentity.api.SandboxIdentityApi` (the one thing `mcp` is allowed to depend on here), which
+  lists every running sandbox via `sbx ls` and registers any it doesn't know yet. The admin-only
+  `POST /api/sandboxes/{name}/register` registers one by name (`goversbx run` calls it right after
+  creating a sandbox).
 
 ## Building
 
@@ -100,31 +107,37 @@ needs a test here.
 ### End-to-end suite against a real sbx
 
 `daemon/src/e2eTest` is the end-to-end suite: it starts the daemon jar **for real**
-(`GOVERSBX_SBX_DRY_RUN=false`), creates two throwaway sandboxes with the Claude kit (`sbx create
---kit ...`), and checks every link of the chain from *inside* those sandboxes, through the sbx proxy:
-the sbx CLI still has the shape the daemon assumes; what the kit installed (`claude mcp list`, skill,
-`~/.claude/CLAUDE.md` rule, the placeholder header); raw placeholder -> reactive registration ->
-pending request under the real sandbox name -> approval -> `sbx policy allow` -> host reachable, and
-only from that sandbox; identity isolation between the two sandboxes; denial; polling; the tool's
-refusals; registrations surviving a daemon restart and recovering from a lost registration file; and,
-opt-in, real Claude Code picking goversbx on its own.
+(`GOVERSBX_SBX_DRY_RUN=false`), registers the anchor entry with sbx (`sbx mcp add ... --url
+http://127.0.0.1:<port>/mcp/setup`), creates two throwaway sandboxes in static MCP mode with the
+kit (`sbx create --static-mcp <anchor> --kit ...`), and makes every agent-side call from *inside*
+those sandboxes, through each sandbox's MCP gateway (`$MCP_GATEWAY_URL`, the endpoint an agent's
+`mcp-gateway` entry points at) - never to the daemon directly. What it has to show (spec 0006
+slice 1, S10 and S11): the sbx CLI still has the shape the daemon assumes; what the kit installed;
+registration -> pending request under the real sandbox name -> approval -> `sbx policy allow` ->
+host reachable, and only from that sandbox; identity isolation between the two sandboxes; a dynamic
+sandbox that attaches another one's registration being refused; denial; polling; the tool's
+refusals; a sandbox staying served across a daemon restart, a lost registration file, stop/start
+and `sbx daemon restart`; and, opt-in, real Claude Code picking goversbx on its own.
 
 ```bash
 ./gradlew :daemon:e2eTest                                   # sbx from PATH; report in daemon/build/reports/tests/e2eTest
 GOVERSBX_E2E_SBX=/usr/bin/sbx GOVERSBX_E2E_AGENTS=claude ./gradlew :daemon:e2eTest
 ```
 
-It needs a signed-in `sbx`, pulls images, changes sandbox policies and takes a few minutes, so it is
-not part of `check`. It only registers and touches sandboxes named `goversbx-e2e-<run>-*`, and removes
-them at the end (`GOVERSBX_E2E_KEEP=1` keeps them). The target hosts (`GOVERSBX_E2E_TARGET_HOST`,
+It needs a signed-in `sbx` (0.55.0 or newer), pulls images, changes sandbox policies and takes a few
+minutes, so it is not part of `check`. It only registers and touches sandboxes named
+`goversbx-e2e-<run>-*`, and removes them, their `goversbx-<sandbox>` entries and the entries' secrets
+at the end (`GOVERSBX_E2E_KEEP=1` keeps them). An entry named `goversbx` that already exists on the
+machine is left alone; the run then uses an anchor under its own name. The target hosts (`GOVERSBX_E2E_TARGET_HOST`,
 default `example.org`, and `GOVERSBX_E2E_DENY_HOST`, default `example.net`) must be blocked for new
 sandboxes before the run. All knobs are documented in `E2eConfig`. Logs and the daemon's state dir
 land in `daemon/build/e2e/<run>/`.
 
 It runs on the host, or inside a `--nested` dev sandbox with `docker-sbx` installed (see
 `docs/status.md`, "Nested sbx dev sandbox"), which is how the agent runs it without a host round trip.
-The older per-agent scripts `scripts/e2e-{claude,pi,omp,opencode}.sh` remain for the pi, oh-my-pi and
-opencode kits.
+The older per-agent scripts `scripts/e2e-{claude,pi,omp,opencode}.sh` still drive the 0.7.0 path
+(a direct call to the daemon from inside the sandbox) and have not been rerun since 0.8.0; their
+headers say what fails.
 
 ## Quick start (repo checkout)
 
@@ -137,28 +150,32 @@ scripts/goversbx status | logs | stop
 scripts/goversbx ls                 # every other verb is sbx's: `sbx ls`, `sbx policy ...`, `sbx env ...`
 ```
 
-`goversbx run` is the whole setup of a project (sbx 0.51 or newer):
+`goversbx run` is the whole setup of a project (sbx 0.55.0 or newer):
 
 1. starts the daemon if it is not running (for real, `GOVERSBX_SBX_DRY_RUN=false` unless set; log and
    pid file in `~/.local/state/goversbx/`; a repo checkout builds the jar when it is missing or stale);
-2. `goversbx setup`: keeps **one entry for the goversbx kit in `~/.sbxenv.yaml`**, sbx's user
-   defaults, pointing at this install (and `args.daemonPort` when the daemon is not on 8787). The
-   first time it asks which agent new sandboxes start by default, and never again. Everything else
+2. `goversbx setup`: keeps two entries in `~/.sbxenv.yaml`, sbx's user defaults: **one for the
+   goversbx kit** under `kits:`, pointing at this install, and **one MCP server named `goversbx`**
+   under `mcp.servers:` (the anchor, `http://127.0.0.1:<sandbox port>/mcp/setup`). The anchor is
+   what makes every `sbx env` sandbox a static-MCP one, the only kind goversbx serves. The first
+   time it asks which agent new sandboxes start by default, and never again. Everything else
    in that file is yours and stays byte for byte; the previous content is kept in
-   `~/.sbxenv.yaml.goversbx-bak`. Because the kit lives in the user defaults, a plain `sbx env run`
-   in any project gets goversbx too;
+   `~/.sbxenv.yaml.goversbx-bak`. Because both live in the user defaults, a plain `sbx env run`
+   in any project gets goversbx too. It refuses sbx older than 0.55.0;
 3. `goversbx init`: writes `sbxenv.yaml` (`schemaVersion`, `workspace: .`) if the directory has none.
    An existing file is never touched - put project kits, `env`, a `name` or another `agent` there;
 4. creates the sandbox with `sbx env create` (sbx shows its plan and asks; `--force` approves),
-   registers it with the daemon so its identity is in place before the agent's first call, and
-   attaches with `sbx env run`. An existing sandbox is just attached.
+   registers it with the daemon - which adds the sandbox's `goversbx-<sandbox>` entry to sbx's MCP
+   gateway and loads it, so the agent finds the tools from the start - and attaches with
+   `sbx env run`. An existing sandbox is just attached; if it is in dynamic MCP mode, `run` says
+   that goversbx cannot serve it and how to recreate it (`sbx rm <name>`, then `goversbx run`).
 
 | Verb | What it does |
 |---|---|
 | `run [--agent A] [--name N] [--force] [-- AGENT ARGS]` | the steps above; for sbx's other flags use `goversbx env run ...` |
 | `init [--agent A]` | step 3 alone |
 | `setup [--agent A] [--check]` | step 2 alone; `--check` only reports (exit 2 on findings) |
-| `upgrade [NAME] [--refresh] [--exec]` | adds the kit to a sandbox that already exists (below) |
+| `upgrade [NAME] [--refresh] [--exec]` | adds the kit to a static-MCP sandbox that already exists and registers it (below) |
 | `start`, `stop`, `status`, `logs`, `dashboard`, `version` | the daemon; `status` also says whether the user defaults are in order |
 | `sbx ARGS...` | runs `sbx ARGS...` - the way to the sbx verbs goversbx has too (`run`, `stop`, `setup`, `version`, `help`), e.g. `goversbx sbx stop my-sandbox` |
 | anything else | passed to sbx unchanged |
@@ -167,16 +184,19 @@ The old form `goversbx run <agent> <path>` is gone (0.6.0): `cd` into the projec
 `goversbx run`.
 
 **Sandboxes that already exist** do not get the kit by themselves - not even `sbx env` ones, when
-the kit joined `~/.sbxenv.yaml` after they were created. `goversbx upgrade` (in the project
-directory, or `goversbx upgrade <name>`) runs `sbx kit add` for one sandbox: run it in a terminal,
-sbx asks to approve the kit's network rules and recreates the container; what is in the sandbox's
-home stays. `--refresh` re-applies the kit after a goversbx update. sbx refuses `kit add` for
-sandboxes created before 0.51 and for ones whose original kit is gone; for those
-`goversbx upgrade <name> --exec` sets up the same things by hand (network rule, files, MCP
-registration; the skill only where the agent's skills directory is writable) - it works until the
-sandbox is recreated, and `goversbx run` in the project then
-creates a proper one. To remove goversbx
-from sbx, delete its entry under `kits:` in `~/.sbxenv.yaml` - Homebrew has no uninstall hook that
+the kit joined `~/.sbxenv.yaml` after they were created. And sbx fixes the MCP mode when a sandbox
+is created: one in dynamic mode (created before 0.8.0's `goversbx setup`, or by a plain `sbx run`)
+cannot be served and has to be removed and created again - `sbx rm <name>`, then `goversbx run` in
+its project; what lives only inside the sandbox is lost, the workspace is not. For a static one,
+`goversbx upgrade` (in the project directory, or `goversbx upgrade <name>`) runs `sbx kit add` and
+then registers the sandbox with the daemon: run it in a terminal, sbx may ask to approve the kit and
+recreates the container; what is in the sandbox's home stays. `--refresh` re-applies the kit after a
+goversbx update. sbx refuses `kit add` for sandboxes created before 0.51 and for ones whose original
+kit is gone; for those `goversbx upgrade <name> --exec` copies the kit's files in and runs its setup
+script by hand (the skill only where the agent's skills directory is writable) - it works until the
+sandbox is recreated, and `goversbx run` in the project then creates a proper one. `upgrade` refuses
+a dynamic sandbox either way. To remove goversbx from sbx, delete its entry under `kits:` and the
+`goversbx` entry under `mcp.servers:` in `~/.sbxenv.yaml` - Homebrew has no uninstall hook that
 could. `goversbx dashboard` opens the admin UI at the configured admin port and refuses if the
 daemon isn't running. The daemon keeps running after a session ends - it serves every sandbox -
 until `goversbx stop`. All other `GOVERSBX_*` variables below pass through.
@@ -190,10 +210,11 @@ java -jar daemon/build/libs/goversbx-daemon.jar
 
 Two HTTP listeners start:
 
-- **Sandbox-facing** — `0.0.0.0:8787` by default (`GOVERSBX_SANDBOX_API_PORT`,
-  `GOVERSBX_SANDBOX_API_BIND`). Hosts only the MCP endpoint at `/mcp` plus `/api/health`. This is
-  what sandboxes reach via the always-allow-listed hostname - there is nothing else to install
-  inside a sandbox.
+- **MCP, for the sbx gateway** — `127.0.0.1:8787` by default (`GOVERSBX_SANDBOX_API_PORT`,
+  `GOVERSBX_SANDBOX_API_BIND`). Hosts the MCP endpoint at `/mcp` (the tools, called through a
+  sandbox's `goversbx-<sandbox>` entry), the anchor's endpoint at `/mcp/setup` (one tool,
+  `goversbx_setup`) and `/api/health`. Only sbx's MCP gateway on the host calls it; no sandbox does,
+  and nothing in a sandbox's network policy opens this port.
 - **Admin UI + API** — `127.0.0.1:8788` only (`GOVERSBX_ADMIN_PORT`), never exposed to a
   sandbox. Open it with `goversbx dashboard` (it carries the admin token, see below) to approve/deny
   pending requests. It updates live (server-sent events, `GET /api/events`), and after "Enable
@@ -210,7 +231,7 @@ daemon generates a token at startup, stores it in `~/.local/state/goversbx/admin
 dashboard` reads the token and opens an authenticated URL, so you normally never see it; opening
 `127.0.0.1:8788` by hand shows a "not authenticated" notice.
 
-Sandbox registrations (which sandboxes already carry an identity secret, and the tokens behind
+Sandbox registrations (which sandboxes already have their gateway entry, and the tokens behind
 them) are kept in `~/.local/state/goversbx/sandbox-registrations.json` (`GOVERSBX_STATE_DIR`
 moves the whole state dir), so a daemon restart - upgrade, `goversbx stop && start`, reboot - does
 not cost every sandbox a "please retry" round trip; a registered sandbox's first call after the
@@ -237,79 +258,101 @@ On first start the daemon writes a commented config file to `~/.config/goversbx/
 
 ### Sandbox identity
 
-Every sandbox's MCP registration (whatever the agent) sends the *same hardcoded placeholder literal*
-(`goversbx-sandbox-identity-placeholder-v1`) as `X-Goversbx-Sandbox-Name` - never the real name,
-and never read from a per-sandbox env var (see `docs/plan.md`'s third 2026-10-14 revision for why
-a hardcoded literal, not an env-var lookup, is the whole point). The first time the daemon sees
-that literal arrive unsubstituted from some sandbox, it automatically lists every running sandbox
-(`sbx ls`) and registers any it doesn't know about yet via `sbx secret set-custom --host
-localhost --value-stdin` (a per-sandbox token on stdin, never in the process arguments), then asks
-the agent to retry. (`localhost`, not `host.docker.internal`:
-sandboxes reach the daemon at `host.docker.internal:8787`, but the sbx proxy matches that traffic as
-`localhost` - verified with `scripts/diagnose-substitution.sh`.) From then on, the sbx proxy rewrites
-the placeholder to that sandbox's real name on every outbound header to the daemon - the sandbox
-itself never sees or controls the real value. No operator action is required for this to happen.
+The daemon has to know which sandbox a tool call comes from, and the sandbox must not be able to
+choose the answer. Since 0.8.0 that is decided on the host, in sbx's MCP gateway:
 
-To pre-warm a sandbox manually (skips the one "please retry" round trip on its first call):
+- For each sandbox the daemon mints a random token and registers an entry of its own with sbx:
+  `sbx mcp add goversbx-<sandbox> --url http://127.0.0.1:8787/mcp --skip-ssrf-check --header
+  'X-Goversbx-Sandbox-Name: ${token}'`, then `sbx secret set mcp:goversbx-<sandbox>:token` (the
+  token on stdin, never in the process arguments), then `sbx mcp load goversbx-<sandbox> --sandbox
+  <sandbox>`.
+- The agent calls the tools through the sandbox's `mcp-gateway` server. The gateway runs on the
+  host, calls the daemon from there and adds the header; the daemon maps the token back to the
+  sandbox. The sandbox never sees its token, and nothing it sends takes part in its identity.
+- A sandbox gets registered by `goversbx run` right after it is created, or by the agent: the shared
+  entry `goversbx` from `~/.sbxenv.yaml` (the anchor) offers one tool, `goversbx_setup`, which makes
+  the daemon list the running sandboxes (`sbx ls`) and register every static one it doesn't know yet;
+  the other tools appear in the agent's tool list a moment later. A call whose token the daemon
+  does not know (for example after its state was lost) triggers the same pass and asks the agent to
+  retry.
+- When a sandbox is gone from `sbx ls`, the daemon removes its entry and the entry's secret from sbx
+  (at startup, then every `GOVERSBX_IDENTITY_CLEANUP_SECONDS`, default 60). A sandbox created again
+  under the same name gets a new registration and token.
+
+`sbx mcp ls` therefore shows one `goversbx` row and one `goversbx-<sandbox>` row per sandbox.
+
+**Static MCP mode only.** The entries are host-global, and in sbx's dynamic MCP mode an agent can
+attach any MCP server registered on the host (`mcp-add`) - another sandbox's `goversbx-<sandbox>`
+too - and act in its name. A static sandbox has no such tools. So the daemon reads the mode with
+`sbx inspect` before it registers a sandbox and again on every call, and refuses a dynamic one with
+the reason and the fix. sbx fixes the mode when a sandbox is created: `sbx env` sandboxes are static
+once `goversbx setup` has put the anchor into `~/.sbxenv.yaml`; a dynamic sandbox has to be removed
+and created again. In a static sandbox the agent cannot add MCP servers by itself; you add them from
+the host with `sbx mcp load`.
+
+**What remains.** A dynamic sandbox elsewhere on the machine - one goversbx never touched, for
+example from a plain `sbx run` - can still attach `goversbx-<victim>`. It gains no access for
+itself (approvals and credentials are applied to the victim sandbox), but it could ask in the
+victim's name. On every tool call that acts for a sandbox the daemon therefore inspects the other
+running sandboxes; while one of them holds the caller's entry, the call is refused and nothing is
+requested, approved or granted. See `docs/threat-model.adoc`, F5.
+
+**What you see.** The dashboard has a section "Sandboxes that need your attention" for every sandbox
+goversbx refuses to serve: one in dynamic mode, one whose registration failed, or one whose entry is
+held by another sandbox - with the holder's name and the command that fixes it (`sbx mcp unload
+goversbx-<sandbox> --sandbox <holder>`, or `sbx rm <sandbox>` to recreate a dynamic one). The agent
+is told that the call was refused and to send you to the dashboard; it is not told the names of
+other sandboxes.
+
+To register a sandbox by hand (what `goversbx run` does after `sbx env create`):
 
 ```bash
-curl -X POST http://localhost:8788/api/sandboxes/<sandbox-name>/register
+curl -X POST -H "Authorization: Bearer $(cat ~/.local/state/goversbx/admin-token)" \
+  http://127.0.0.1:8788/api/sandboxes/<sandbox-name>/register
 ```
 
-`GOVERSBX_IDENTITY_TARGET_HOST`/`_ENV_VAR`/`_PLACEHOLDER` customize the registration details;
 `GOVERSBX_IDENTITY_SANDBOX_PATTERN` (regex, default `.*`) limits which running sandboxes get
 registered automatically (the e2e test uses it to leave the host's other sandboxes alone);
 `GOVERSBX_SBX_LS_FORMAT_ARGS` (default `--format json`) customizes the `sbx ls` invocation, since
 that flag's spelling changed across `sbx` versions (`--json` before v0.48.0).
 
-To register the MCP endpoint in a local Claude Code session for manual testing:
-
-```bash
-claude mcp add goversbx-network "http://localhost:8787/mcp" --transport http \
-  --header "X-Goversbx-Sandbox-Name: my-sandbox" --scope user
-```
-
-Exposes two tools: `request_network_access(host, reason, timeoutSeconds?)` and
-`check_network_access_status(requestId)`.
+The network tools are `request_network_access(host, reason, timeoutSeconds?)` and
+`check_network_access_status(requestId)`; the credential tools are described under "Credential
+requests (GitLab)". For manual testing without sbx, an MCP client on the host can connect to
+`http://127.0.0.1:8787/mcp` directly, but a call is only served with a registered token as
+`X-Goversbx-Sandbox-Name`: in dry-run, register a name by hand (above) and the daemon log prints
+the token it would have set (`<stdin:...>`).
 
 ## The sbx kit
 
-`sandbox-kit/kits/goversbx/` is one sbx **v3 mixin kit** for every agent. It needs **sbx 0.51 or
-newer**: since 0.51 the built-in agents are v3 kits, and sbx refuses to combine them with v1/v2 kits
-(which is what goversbx shipped up to 0.4.0). Start the daemon on the host first - a kit runs inside
-the sandbox and cannot start it - then create sandboxes with the kit:
-
-```bash
-sbx create claude --kit sandbox-kit/kits/goversbx --name my-sandbox ~/my-project
-# or in one step: sbx run claude --kit ...
-```
-
-sbx builds the kit from the directory on first use (a second or two; it has no base image, so
-nothing is pulled). What it brings into the sandbox:
+`sandbox-kit/kits/goversbx/` is one sbx **v3 mixin kit** for every agent. It needs **sbx 0.55.0 or
+newer**. The kit carries no MCP endpoint and no network rule: the tools arrive through the sandbox's
+MCP gateway, where the daemon loads the sandbox's registration (see "Sandbox identity"). What it
+brings into the sandbox:
 
 | Part | How |
 |------|-----|
-| Network rule to reach the daemon | `network-policy@1`: `localhost:<daemonPort>` and `<daemonHost>:<daemonPort>` |
 | The `goversbx-network-access` skill | `agent-skill@1`: linked into the agent's skills directory by sbx (`~/.claude/skills/`, ...) |
-| MCP registration | install + startup hook `/usr/share/goversbx/register-mcp.sh`, for every agent it finds: Claude Code (`claude mcp add`), opencode (`~/.config/opencode/opencode.json`), pi (`~/.pi/agent/mcp.json`), oh-my-pi (`<agentDir>/mcp.json`), Antigravity CLI `agy` (`~/.gemini/config/mcp_config.json`, plus `mcp(goversbx-network/*)` in `~/.gemini/antigravity-cli/settings.json`) |
+| Agent setup | install + startup hook `/usr/share/goversbx/register-mcp.sh`, for every agent it finds: removes the `goversbx-network` entry earlier versions wrote into the agent's config, links the skill where sbx does not, and sets the git credential helper for GitLab |
+| The gateway for pi, oh-my-pi and `agy` | the same hook adds an `mcp-gateway` entry pointing at `$MCP_GATEWAY_URL` to `~/.pi/agent/mcp.json`, `<agentDir>/mcp.json` and `~/.gemini/config/mcp_config.json`, unless the agent has one; for agy it also allows the goversbx tools by name in `~/.gemini/antigravity-cli/settings.json`. sbx wires the gateway into the agents it supports itself (Claude Code, opencode, ...) |
 | "Use goversbx for blocked hosts" | agent context, plus an always-loaded rule in `~/.claude/CLAUDE.md` for Claude |
 
-Two kit args, `daemonHost` (default `host.docker.internal`) and `daemonPort` (default `8787`), e.g.
-`--kit-arg goversbx.daemonPort=9787`. It composes with other v3 mixins (repeat `--kit`, or list them
-under `kits:` in an `sbxenv.yaml`).
+One kit arg, `gitlabUrl` (default `https://gitlab.com`, see "Credential requests"). The args
+`daemonHost` and `daemonPort` are gone (0.8.0); `goversbx setup` takes them out of the kit entry in
+`~/.sbxenv.yaml`. The kit composes with other v3 mixins (repeat `--kit`, or list them under `kits:`
+in an `sbxenv.yaml`).
+
+The tools arrive without a server prefix of goversbx's own; the agent shows them under its gateway
+entry (Claude Code: `mcp__mcp-gateway__request_network_access`). An agent that sees `goversbx_setup`
+but not `request_network_access` calls `goversbx_setup` once.
 
 sbx has no pi/omp agent: layer the kit onto a sandbox where the agent is installed (e.g. `shell`, or
 an omp workload kit). An agent installed *after* the sandbox was created is picked up on the next
 start, or right away with `sbx exec <name> sh /usr/share/goversbx/register-mcp.sh`.
 
-**Existing sandbox:** `sbx kit add <name> <kit-dir>` adds the kit without losing the sandbox's
-files. It asks you to approve the kit's network rules, so it needs a terminal (there is no flag to
-skip the question), and the sandbox must have been created by sbx 0.51 or newer - older ones have
-to be recreated (`sbx rm <name>`, then create with `--kit`).
-
-The MCP endpoint is registered in the agent itself, not through sbx's MCP gateway (`sbx mcp add`):
-the gateway calls the daemon from the host, past the sandbox proxy that substitutes the identity
-placeholder, so the daemon could not tell sandboxes apart.
+**Existing sandbox:** `goversbx upgrade <name>` (see "Quick start") adds the kit with `sbx kit add`
+without losing the sandbox's files and registers the sandbox. It works only for a sandbox in static
+MCP mode; a dynamic one has to be recreated.
 
 The skill's source of truth is `sandbox-kit/skill/`; the kit carries a copy because a kit must be
 self-contained. After editing the skill run `./gradlew :sandbox-kit:syncKitSkills` (`check` fails
@@ -318,18 +361,29 @@ on drift). `./gradlew :sandbox-kit:packageKits` writes `goversbx.zip` to
 
 ### Using plain `sbx` without the `goversbx` launcher
 
-The `goversbx` CLI is only convenience: at its core it does two things — start the daemon if needed,
-then call `sbx create --kit …`. **Once the daemon is already running, you can skip the launcher
-entirely and use normal `sbx`**, just by passing the kit path:
+The `goversbx` CLI is convenience around sbx, but two things have to be in place for a sandbox to
+be served: the daemon must be running, and the sandbox must be in static MCP mode - which sbx
+decides when the sandbox is created.
+
+**With `sbx env`** - run `goversbx setup` once. It puts the kit and the anchor entry into
+`~/.sbxenv.yaml`, and from then on a plain `sbx env run` in any project creates a static sandbox
+with the kit and the `goversbx` entry attached. Nothing registers the sandbox beforehand in this
+case: the agent calls `goversbx_setup` once and the tools appear.
+
+**With `sbx create`** - the kit alone is not enough: a sandbox from `sbx create --kit <kit-dir> ...`
+is in dynamic mode and is refused. Create it static, with the anchor attached:
 
 ```bash
+# once, with the daemon running (sbx connects to the URL while registering it):
+sbx mcp add goversbx --url http://127.0.0.1:8787/mcp/setup
 # new sandbox:
-sbx create claude --kit <kit-dir> --name my-sb ~/project
-# or start one in a single step:
-sbx run claude --kit <kit-dir> ~/project
-# existing sandbox (created by sbx >= 0.51), in a terminal:
-sbx kit add my-sb <kit-dir>
+sbx create --static-mcp goversbx --kit <kit-dir> --name my-sb claude ~/project
 ```
+
+The `sbx mcp add` line is only needed while `sbx mcp ls` shows no `goversbx` entry. Leave
+`--skip-ssrf-check` out here (sbx only warns about the loopback address): `sbx env create` declares
+the same entry without it and refuses one "registered with another definition". This is how the
+e2e suite creates its sandboxes.
 
 `<kit-dir>` is:
 
@@ -338,17 +392,15 @@ sbx kit add my-sb <kit-dir>
   launcher resolves from `GOVERSBX_KITS_DIR`, i.e. `../share/goversbx/kits` next to the `goversbx`
   binary; for Homebrew, `"$(brew --prefix)"/share/goversbx/kits/goversbx`).
 
-Two things the launcher otherwise handles for you:
+What the launcher otherwise handles for you:
 
 - **The daemon must be running** — a kit can't start it (kit hooks run inside the sandbox; the daemon
   needs the host's `sbx` CLI and stays outside the sandbox). Start it once with `goversbx start` (or
   `brew services start goversbx`).
-- **Non-default port** — if your daemon isn't on the default `8787`, append
-  `--kit-arg goversbx.daemonPort=<port>` (the launcher sets this automatically). On `8787`
-  nothing extra is needed.
-
-Everything else — the network rule to reach the daemon and the MCP registration — the kit brings
-itself.
+- **Non-default port** — the anchor's URL carries the daemon's port. `goversbx setup` writes it from
+  `GOVERSBX_SANDBOX_API_PORT`; with `sbx mcp add` by hand, use the same port.
+- **An existing sandbox** — its MCP mode cannot be changed. A static one: `goversbx upgrade <name>`
+  (kit and registration). A dynamic one: `sbx rm <name>` and create it again.
 
 ## Credential requests (GitLab)
 
@@ -392,8 +444,7 @@ daemon holds your GitLab token (see `docs/threat-model.adoc`).
 **Current state, the Claude Code MVP test runbook, and open questions: [`docs/status.md`](docs/status.md).**
 End-to-end test against a real sbx: `./gradlew :daemon:e2eTest` (see "End-to-end suite" above).
 
-**The Claude Code MVP is verified end to end against a real sbx host (2026-10-14):** reactive
-sandbox identity, proxy substitution, approval -> `sbx policy allow` -> host reachable, identity
-isolation between sandboxes, and real Claude Code calling the tools. Automated: unit tests plus
-`javalin-testtools` integration tests for the admin API, the registration endpoint and the MCP
-endpoint (`./gradlew check`). The Claude kit is verified on the host too (`sbx create --kit`, nothing installed by hand).
+0.8.0 moves sandbox identity to the sbx MCP gateway (sbx 0.55.0 or newer, static-MCP sandboxes
+only); what is verified for it, and what still needs a run on a macOS host, is in `docs/status.md`.
+Automated: unit tests plus `javalin-testtools` integration tests for the admin API, the registration
+endpoint and the MCP endpoints, the contract suite and the launcher tests (`./gradlew check`).

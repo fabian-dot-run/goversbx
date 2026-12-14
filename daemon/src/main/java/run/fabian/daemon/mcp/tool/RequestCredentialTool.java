@@ -113,6 +113,10 @@ public final class RequestCredentialTool {
         if (sandbox.isEmpty()) {
             return CredentialToolSupport.retryAnswer(NAME);
         }
+        McpSchema.CallToolResult refused = CredentialToolSupport.refusal(sandboxIdentityApi, sandbox.get());
+        if (refused != null) {
+            return refused;
+        }
 
         try {
             CredentialRequestOutcome outcome = api.request(

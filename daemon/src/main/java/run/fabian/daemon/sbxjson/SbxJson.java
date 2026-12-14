@@ -11,7 +11,8 @@ import java.util.List;
 /**
  * What the launcher needs to know from sbx's JSON output (spec 0003 slice 4): which sandboxes have a
  * directory as their workspace ({@code sbx ls --format json}) and what one sandbox is made of
- * ({@code sbx inspect NAME --format json}). Read through Jackson's tree model on purpose - no
+ * ({@code sbx inspect NAME --format json}), including its MCP mode (spec 0006 slice 1) - and, the one
+ * answer that is not sbx's, what the daemon said to a registration. Read through Jackson's tree model on purpose - no
  * reflection on own types, so the native image needs no metadata for it - and only the fields that
  * are needed: sbx adds fields in every release.
  */
@@ -90,6 +91,46 @@ public final class SbxJson {
         lines.add("state=" + sandbox.path("state").asText("unknown"));
         lines.add("sessions=" + sandbox.path("sessions").asInt(0));
         lines.add("env=" + (env ? "yes" : "no"));
+        return lines;
+    }
+
+    /**
+     * One sandbox's MCP side, as lines: {@code mcp_mode=static|dynamic} ({@code unknown} when sbx does
+     * not say), then one {@code mcp_server=NAME} per attached server. sbx fixes the mode at creation;
+     * goversbx serves static sandboxes only (spec 0006 slice 1, P2).
+     */
+    public static List<String> mcp(String inspectJson) {
+        JsonNode sandbox = parse(inspectJson);
+        if (!sandbox.isObject() || !sandbox.hasNonNull("name")) {
+            throw new UnreadableException("sbx inspect did not print a sandbox");
+        }
+        List<String> lines = new ArrayList<>();
+        String mode = sandbox.path("mcp_mode").asText("");
+        lines.add("mcp_mode=" + (mode.equals("static") || mode.equals("dynamic") ? mode : "unknown"));
+        for (JsonNode server : sandbox.path("mcp_servers")) {
+            String name = server.isObject() ? server.path("name").asText("") : server.asText("");
+            if (!name.isBlank()) {
+                lines.add("mcp_server=" + name);
+            }
+        }
+        return lines;
+    }
+
+    /**
+     * The daemon's answer to {@code POST /api/sandboxes/NAME/register}: {@code applied=true|false}
+     * first, then the daemon's {@code output} as it is (the reason when nothing was applied).
+     */
+    public static List<String> registration(String answerJson) {
+        JsonNode answer = parse(answerJson);
+        if (!answer.isObject() || !answer.path("applied").isBoolean()) {
+            throw new UnreadableException("the daemon did not answer with a registration result");
+        }
+        List<String> lines = new ArrayList<>();
+        lines.add("applied=" + answer.path("applied").asBoolean());
+        String output = answer.path("output").asText("").strip();
+        if (!output.isEmpty()) {
+            lines.addAll(output.lines().toList());
+        }
         return lines;
     }
 

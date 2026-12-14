@@ -69,6 +69,33 @@ class SbxJsonTest {
         assertEquals("kit=none", SbxJson.sandbox("{\"name\": \"x\", \"kits\": [\"/a/kits/goversbx-omp\"]}", KIT).get(1));
     }
 
+    /** Spec 0006 slice 1, S7: the shape is sbx 0.55.0's {@code inspect}. */
+    @Test
+    void theMcpModeAndTheAttachedServersAreRead() {
+        String fixed = "{\"name\": \"claude-shop\", \"state\": \"running\", \"mcp_mode\": \"static\", \"mcp_servers\": [\"goversbx\", \"goversbx-claude-shop\"]}";
+        String dynamic = "{\"name\": \"plain\", \"mcp_mode\": \"dynamic\", \"mcp_servers\": []}";
+        String objects = "{\"name\": \"o\", \"mcp_mode\": \"static\", \"mcp_servers\": [{\"name\": \"goversbx\"}, {\"url\": \"x\"}]}";
+
+        assertEquals(List.of("mcp_mode=static", "mcp_server=goversbx", "mcp_server=goversbx-claude-shop"), SbxJson.mcp(fixed));
+        assertEquals(List.of("mcp_mode=dynamic"), SbxJson.mcp(dynamic));
+        assertEquals(List.of("mcp_mode=static", "mcp_server=goversbx"), SbxJson.mcp(objects));
+        assertEquals(List.of("mcp_mode=unknown"), SbxJson.mcp("{\"name\": \"old\"}"), "an sbx that does not say");
+        assertEquals(List.of("mcp_mode=unknown"), SbxJson.mcp("{\"name\": \"odd\", \"mcp_mode\": \"hybrid\"}"));
+        assertThrows(SbxJson.UnreadableException.class, () -> SbxJson.mcp("error: sandbox 'x' not found"));
+        assertThrows(SbxJson.UnreadableException.class, () -> SbxJson.mcp("[]"));
+    }
+
+    @Test
+    void theDaemonsRegistrationAnswerIsRead() {
+        assertEquals(List.of("applied=true", "registered"),
+                SbxJson.registration("{\"sandboxName\": \"a\", \"applied\": true, \"output\": \"registered\\n\"}"));
+        assertEquals(List.of("applied=false", "a is in dynamic MCP mode.", "Recreate it."),
+                SbxJson.registration("{\"sandboxName\": \"a\", \"applied\": false, \"output\": \"a is in dynamic MCP mode.\\nRecreate it.\"}"));
+        assertEquals(List.of("applied=false"), SbxJson.registration("{\"applied\": false}"));
+        assertThrows(SbxJson.UnreadableException.class, () -> SbxJson.registration("{\"error\": \"sandbox name is required\"}"));
+        assertThrows(SbxJson.UnreadableException.class, () -> SbxJson.registration("Unauthorized"));
+    }
+
     @Test
     void whatIsNotSbxOutputIsRefused() {
         assertThrows(SbxJson.UnreadableException.class, () -> SbxJson.workspaceSandboxes("No sandboxes found", List.of("/x")));
@@ -93,6 +120,15 @@ class SbxJsonTest {
         assertEquals(1, command(LS, out, err).run(List.of("sandbox")));
         assertEquals(1, command(LS, out, err).run(List.of("nope")));
         assertEquals(1, command(LS, out, err).run(List.of()));
+        assertEquals(1, command(LS, out, err).run(List.of("mcp")), "a list is not a sandbox");
+        assertEquals(1, command(LS, out, err).run(List.of("mcp", "--nope", "x")));
+
+        out.reset();
+        assertEquals(0, command("{\"name\": \"a\", \"mcp_mode\": \"dynamic\"}", out, err).run(List.of("mcp")));
+        assertEquals("mcp_mode=dynamic\n", out.toString());
+        out.reset();
+        assertEquals(0, command("{\"applied\": false, \"output\": \"why\"}", out, err).run(List.of("registration")));
+        assertEquals("applied=false\nwhy\n", out.toString());
         assertTrue(err.toString().contains("usage:"));
     }
 

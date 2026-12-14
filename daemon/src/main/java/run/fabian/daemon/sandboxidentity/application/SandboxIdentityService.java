@@ -1,59 +1,64 @@
 package run.fabian.daemon.sandboxidentity.application;
 
 import run.fabian.daemon.sandboxidentity.api.SandboxIdentityApi;
+import run.fabian.daemon.sandboxidentity.api.SandboxProblem;
 import run.fabian.daemon.sandboxidentity.api.SandboxRef;
+import run.fabian.daemon.sandboxidentity.api.SetupReport;
 import run.fabian.daemon.sandboxidentity.application.port.SandboxRegistrationStore;
 import run.fabian.daemon.sandboxidentity.application.port.SandboxRegistrationStore.RegistrationState;
-import run.fabian.daemon.sandboxidentity.application.port.SbxCustomSecretPort;
+import run.fabian.daemon.sandboxidentity.application.port.SbxMcpGatewayPort;
+import run.fabian.daemon.sandboxidentity.application.port.SbxMcpGatewayPort.McpState;
 import run.fabian.daemon.sandboxidentity.application.port.SbxSandboxListPort;
 import run.fabian.daemon.sandboxidentity.application.port.SbxSandboxListPort.RunningSandbox;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
- * Registers the placeholder-substitution secret that lets a sandbox's MCP requests carry a
- * proxy-verified identity (see {@code SbxCustomSecretPort}).
+ * Gives each sandbox its own registration in the sbx MCP gateway (epic 0006) and resolves the
+ * identity token a call carries back to its sandbox.
  *
- * <p><strong>The substituted value is a per-sandbox secret token, not the sandbox name.</strong>
- * This is what makes the identity unforgeable: the daemon mints a random token per sandbox, hands
- * it to the sbx proxy as the {@code set-custom --value-stdin}, and keeps a private token &rarr;
- * sandbox map. A sandbox only ever sees the placeholder; the proxy rewrites that placeholder to the
- * sandbox's own token on the way out. A rogue agent that supplies any other header value - a guessed
- * name, another sandbox's name, or the placeholder itself - can never produce a victim's token, so
- * {@link #resolveSandbox(String)} either maps it to the caller's own sandbox or rejects it.
- * (Using the name as the value would not work: the daemon could not tell a proxy-substituted name
- * from one a sandbox typed in by hand, since names are public.)
+ * <p><strong>The identity is a per-sandbox secret token, not the sandbox name.</strong> The daemon
+ * mints a random token per sandbox, stores it as the header secret of the registration
+ * {@code goversbx-<sandbox>} and loads that registration into the sandbox. The gateway calls the
+ * daemon from the host and adds the header there; a sandbox never sees its token. A value a sandbox
+ * could supply itself - a name, a guess - never resolves ({@link #resolveSandbox(String)}).
  *
- * <p>Registration can happen at any time relative to a sandbox's lifecycle - sbx applies custom
- * secrets to already-running sandboxes without a restart - so this is driven reactively by
- * {@link #registerAnyUnregisteredSandboxes()} (called by the {@code mcp} context when it sees a
- * value it can't resolve) as well as proactively via {@link #register(String)} (the admin
- * endpoint).
+ * <p><strong>Only sandboxes in static MCP mode are served.</strong> Registrations are host-global,
+ * and in dynamic mode an agent can attach any of them - another sandbox's too - and act in its
+ * name. A static sandbox has no means to attach anything. What remains is a dynamic sandbox
+ * elsewhere on the machine attaching a registration: {@link #refusalFor(SandboxRef)} looks for
+ * that on every call and refuses while it lasts.
  *
- * <p><strong>Registrations are durable</strong> ({@link SandboxRegistrationStore}): the secret in
- * sbx outlives the daemon, so the daemon's knowledge of it must too. The registered incarnations
- * and the token map are loaded at construction and saved after every successful registration, so a
- * restarted daemon resolves a registered sandbox's token on its first call - no "please retry", no
- * extra {@code sbx ls}/{@code set-custom}, and no agent giving up after its retries. If the saved
- * state is lost anyway (file deleted, unreadable), the old self-heal still applies: a stale token
- * doesn't resolve, which triggers one re-registration that mints a fresh token and overwrites the
- * sbx secret live, and the next retry works.
+ * <p>Registration is driven reactively by {@link #registerAnyUnregisteredSandboxes()} (the setup
+ * tool, and any call whose token does not resolve) and proactively by {@link #register(String)}
+ * (the admin endpoint, used by the launcher).
+ *
+ * <p><strong>Registrations are durable</strong> ({@link SandboxRegistrationStore}): the registration
+ * in sbx outlives the daemon, so the daemon's knowledge of it must too. If the saved state is lost
+ * anyway, a stale token does not resolve, which triggers one re-registration: a fresh token replaces
+ * the header secret and the repeated load makes the gateway connect with it, so the retry works.
+ *
+ * <p>When a registered incarnation is gone from {@code sbx ls}, {@link #removeRegistrationsOfRemovedSandboxes()}
+ * forgets it and removes what it left behind in sbx.
  */
 public final class SandboxIdentityService implements SandboxIdentityApi {
 
     private static final Logger log = LoggerFactory.getLogger(SandboxIdentityService.class);
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    /** Keeps nothing: for callers (tests, the convenience constructors) that don't need durability. */
+    /** Keeps nothing: for callers (tests, the convenience constructor) that don't need durability. */
     private static final SandboxRegistrationStore NO_STORE = new SandboxRegistrationStore() {
         @Override
         public RegistrationState load() {
@@ -65,40 +70,32 @@ public final class SandboxIdentityService implements SandboxIdentityApi {
         }
     };
 
-    private final SbxCustomSecretPort secretPort;
+    private final SbxMcpGatewayPort gateway;
     private final SbxSandboxListPort listPort;
     private final SandboxRegistrationStore store;
-    private final String targetHost;
-    private final String envVarName;
-    private final String placeholder;
     private final Pattern sandboxNamePattern;
     /**
-     * Sandbox incarnations ({@code name + id} from {@code sbx ls}) that carry a secret minted by
-     * this daemon (any of its runs - restored from the store). Keyed by id, not just name: removing
-     * a sandbox drops its sandbox-scoped secret, and a sandbox created again under the same name
-     * must be registered again - keyed by name alone, the daemon would answer "please retry" to it
-     * forever (seen on a real host).
+     * Sandbox incarnations ({@code name@id} from {@code sbx ls}) that carry a registration made by
+     * this daemon (any of its runs - restored from the store). Keyed by id, not just name: a sandbox
+     * created again under the same name is a different sandbox and gets a fresh token.
      */
     private final Set<String> registered = ConcurrentHashMap.newKeySet();
     /**
-     * Minted identity tokens &rarr; the sandbox incarnation each was registered for (name, and the
-     * {@code sbx ls} id when known). The proxy substitutes a sandbox's placeholder to its token, so an
-     * incoming token resolves back to its sandbox here. Old tokens (after a re-registration) are left
-     * in place - each still only ever maps to its own incarnation, so they stay safe; the map grows
-     * slowly over a daemon's lifetime, acceptable for now.
+     * Identity tokens &rarr; the sandbox incarnation each was minted for. One token per sandbox name:
+     * a re-registration replaces the header secret, so the older token is dropped here too.
      */
     private final Map<String, SandboxRef> tokens = new ConcurrentHashMap<>();
+    /** What the human has to fix, by sandbox name; replaced or cleared whenever that sandbox is looked at again. */
+    private final Map<String, SandboxProblem> problems = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicBoolean registrationRequested = new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.ExecutorService background = java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "sandbox-registration");
+        thread.setDaemon(true);
+        return thread;
+    });
 
-    public SandboxIdentityService(
-            SbxCustomSecretPort secretPort, SbxSandboxListPort listPort,
-            String targetHost, String envVarName, String placeholder) {
-        this(secretPort, listPort, NO_STORE, targetHost, envVarName, placeholder, Pattern.compile(".*"));
-    }
-
-    public SandboxIdentityService(
-            SbxCustomSecretPort secretPort, SbxSandboxListPort listPort,
-            String targetHost, String envVarName, String placeholder, Pattern sandboxNamePattern) {
-        this(secretPort, listPort, NO_STORE, targetHost, envVarName, placeholder, sandboxNamePattern);
+    public SandboxIdentityService(SbxMcpGatewayPort gateway, SbxSandboxListPort listPort) {
+        this(gateway, listPort, NO_STORE, Pattern.compile(".*"));
     }
 
     /**
@@ -107,15 +104,11 @@ public final class SandboxIdentityService implements SandboxIdentityApi {
      *     {@link #registerAnyUnregisteredSandboxes()} - lets a test run (or a shared host) avoid
      *     touching unrelated sandboxes. Explicit {@link #register(String)} calls are not filtered.
      */
-    public SandboxIdentityService(
-            SbxCustomSecretPort secretPort, SbxSandboxListPort listPort, SandboxRegistrationStore store,
-            String targetHost, String envVarName, String placeholder, Pattern sandboxNamePattern) {
-        this.secretPort = secretPort;
+    public SandboxIdentityService(SbxMcpGatewayPort gateway, SbxSandboxListPort listPort,
+            SandboxRegistrationStore store, Pattern sandboxNamePattern) {
+        this.gateway = gateway;
         this.listPort = listPort;
         this.store = store;
-        this.targetHost = targetHost;
-        this.envVarName = envVarName;
-        this.placeholder = placeholder;
         this.sandboxNamePattern = sandboxNamePattern;
         RegistrationState saved = store.load();
         registered.addAll(saved.registeredIncarnations());
@@ -134,17 +127,80 @@ public final class SandboxIdentityService implements SandboxIdentityApi {
         return Optional.ofNullable(tokens.get(identityHeaderValue));
     }
 
+    /**
+     * Costs one {@code sbx inspect} for the sandbox itself, one {@code sbx ls} and one
+     * {@code sbx inspect} per other running sandbox; tool calls are human-paced. A sandbox sbx
+     * cannot inspect right now is passed over (logged): only the host can make sbx fail.
+     */
     @Override
-    public void registerAnyUnregisteredSandboxes() {
+    public Optional<String> refusalFor(SandboxRef sandbox) {
+        String name = sandbox.name();
+        Optional<McpState> own = gateway.inspect(name);
+        if (own.isPresent() && !own.get().isStatic()) {
+            problems.put(name, notServed(name, dynamicModeReason(name), "sbx rm " + name));
+            return Optional.of(dynamicModeReason(name));
+        }
+        String registration = SbxMcpGatewayPort.registrationName(name);
+        for (RunningSandbox other : listPort.listRunningSandboxes()) {
+            if (other.name().equals(name)) {
+                continue;
+            }
+            Optional<McpState> state = gateway.inspect(other.name());
+            if (state.isPresent() && state.get().servers().contains(registration)) {
+                String fix = "sbx mcp unload " + registration + " --sandbox " + other.name();
+                log.warn("Refusing a call in the name of sandbox={}: its registration {} is attached to sandbox={} (fix: {})",
+                        name, registration, other.name(), fix);
+                problems.put(name, new SandboxProblem("foreign-attachment", name, other.name(),
+                        "The goversbx registration of sandbox '" + name + "' is attached to sandbox '" + other.name()
+                                + "', which can therefore act in its name. Requests of '" + name + "' are refused until it is detached.",
+                        fix));
+                return Optional.of("Refused: this sandbox's goversbx registration is attached to another sandbox on the host, "
+                        + "which could act in this sandbox's name. Nothing was requested or changed. Tell the user to open the "
+                        + "goversbx dashboard on the host: it shows which sandbox holds the registration and the command that "
+                        + "detaches it. Do not retry before the user has done that.");
+            }
+        }
+        problems.remove(name);
+        return Optional.empty();
+    }
+
+    @Override
+    public synchronized SetupReport registerAnyUnregisteredSandboxes() {
+        int registeredNow = 0;
+        int alreadyRegistered = 0;
+        int notServed = 0;
         for (RunningSandbox sandbox : listPort.listRunningSandboxes()) {
+            if (!sandboxNamePattern.matcher(sandbox.name()).matches()) {
+                continue;
+            }
             String key = sandbox.name() + "@" + sandbox.id();
-            if (registered.contains(key) || !sandboxNamePattern.matcher(sandbox.name()).matches()) {
+            if (registered.contains(key)) {
+                alreadyRegistered++;
                 continue;
             }
             SandboxRegistrationResult result = register(sandbox.name(), sandbox.id(), key);
-            if (!result.applied()) {
-                log.warn("Failed to register sandbox identity for {}: {}", sandbox.name(), result.output());
+            if (result.applied()) {
+                registeredNow++;
+            } else {
+                notServed++;
+                log.warn("Sandbox {} is not served: {}", sandbox.name(), result.output());
             }
+        }
+        return new SetupReport(registeredNow, alreadyRegistered, notServed);
+    }
+
+    /** One pass at a time on its own thread; a request that arrives while one is queued adds nothing. */
+    @Override
+    public void requestRegistration() {
+        if (registrationRequested.compareAndSet(false, true)) {
+            background.execute(() -> {
+                registrationRequested.set(false);
+                try {
+                    registerAnyUnregisteredSandboxes();
+                } catch (RuntimeException e) {
+                    log.warn("Registration pass failed", e);
+                }
+            });
         }
     }
 
@@ -160,22 +216,99 @@ public final class SandboxIdentityService implements SandboxIdentityApi {
     }
 
     /**
-     * Mints a fresh token for the sandbox, registers it as the substitution secret, and - on
-     * success - records (and persists) the token, so {@link #resolveSandbox(String)} recognizes it,
-     * and the incarnation key when there is one.
+     * Refuses a sandbox that is not in static MCP mode before anything is written to sbx. Otherwise
+     * mints a fresh token, attaches the sandbox's registration with it and - on success - records
+     * (and persists) the token and the incarnation key when there is one.
      */
-    private SandboxRegistrationResult register(String sandboxName, String sandboxId, String incarnationKey) {
+    private synchronized SandboxRegistrationResult register(String sandboxName, String sandboxId, String incarnationKey) {
+        Optional<McpState> state = gateway.inspect(sandboxName);
+        if (state.isEmpty()) {
+            String reason = "Could not read the MCP mode of sandbox '" + sandboxName
+                    + "' (sbx inspect failed - see the goversbx daemon log). Nothing was registered.";
+            problems.put(sandboxName, notServed(sandboxName, reason, "sbx inspect " + sandboxName));
+            return new SandboxRegistrationResult(sandboxName, false, reason);
+        }
+        if (!state.get().isStatic()) {
+            String reason = dynamicModeReason(sandboxName);
+            problems.put(sandboxName, notServed(sandboxName, reason, "sbx rm " + sandboxName));
+            return new SandboxRegistrationResult(sandboxName, false, reason);
+        }
         String token = newToken();
-        SbxCustomSecretPort.Result result =
-                secretPort.registerPlaceholderSecret(sandboxName, targetHost, envVarName, placeholder, token);
-        if (result.applied()) {
-            tokens.put(token, new SandboxRef(sandboxName, sandboxId));
-            if (incarnationKey != null) {
-                registered.add(incarnationKey);
+        SbxMcpGatewayPort.Result result = gateway.attach(sandboxName, token);
+        if (!result.applied()) {
+            problems.put(sandboxName, notServed(sandboxName,
+                    "Registering sandbox '" + sandboxName + "' with the sbx MCP gateway failed: " + result.output(),
+                    "sbx mcp ls"));
+            return new SandboxRegistrationResult(sandboxName, false, result.output());
+        }
+        tokens.values().removeIf(sandbox -> sandbox.name().equals(sandboxName));
+        tokens.put(token, new SandboxRef(sandboxName, sandboxId));
+        if (incarnationKey != null) {
+            registered.removeIf(key -> key.startsWith(sandboxName + "@"));
+            registered.add(incarnationKey);
+        }
+        problems.remove(sandboxName);
+        persist();
+        return new SandboxRegistrationResult(sandboxName, true, result.output());
+    }
+
+    /**
+     * Forgets every registered incarnation {@code sbx ls} no longer lists and removes its registration
+     * and header secret from sbx - unless a sandbox of that name exists again: that one owns
+     * {@code goversbx-<name>} now (or will, at its registration). Does nothing when nothing is
+     * registered, and nothing when {@code sbx ls} fails. Runs at startup and on a timer; never throws.
+     */
+    public synchronized void removeRegistrationsOfRemovedSandboxes() {
+        if (registered.isEmpty()) {
+            return;
+        }
+        try {
+            Optional<List<RunningSandbox>> listed = listPort.listAllSandboxes();
+            if (listed.isEmpty()) {
+                return;
+            }
+            Set<String> present = listed.get().stream().map(s -> s.name() + "@" + s.id()).collect(Collectors.toSet());
+            Set<String> presentNames = listed.get().stream().map(RunningSandbox::name).collect(Collectors.toSet());
+            List<String> gone = registered.stream().filter(key -> !present.contains(key)).toList();
+            if (gone.isEmpty()) {
+                return;
+            }
+            for (String key : new ArrayList<>(gone)) {
+                String name = key.substring(0, key.lastIndexOf('@'));
+                String id = key.substring(key.lastIndexOf('@') + 1);
+                registered.remove(key);
+                tokens.values().removeIf(sandbox -> sandbox.name().equals(name) && id.equals(sandbox.id()));
+                problems.remove(name);
+                if (presentNames.contains(name)) {
+                    log.info("Sandbox {} was created again; its previous incarnation's registration is forgotten", name);
+                } else {
+                    log.info("Sandbox {} is gone; removing its gateway registration", name);
+                    gateway.remove(name);
+                }
             }
             persist();
+        } catch (RuntimeException e) {
+            log.warn("Cleaning up the registrations of removed sandboxes failed", e);
         }
-        return new SandboxRegistrationResult(sandboxName, result.applied(), result.output());
+    }
+
+    /** What the human has to fix right now, for the dashboard. */
+    public List<SandboxProblem> problems() {
+        return problems.values().stream()
+                .sorted(java.util.Comparator.comparing(SandboxProblem::sandbox))
+                .toList();
+    }
+
+    static String dynamicModeReason(String sandboxName) {
+        return "Sandbox '" + sandboxName + "' is in dynamic MCP mode, and goversbx serves only sandboxes in static MCP mode: "
+                + "in dynamic mode an agent can attach any MCP server registered on the host - another sandbox's goversbx "
+                + "entry too - and act in its name. sbx fixes the mode when a sandbox is created, so the sandbox has to be "
+                + "removed on the host (sbx rm " + sandboxName + ") and created again with `goversbx run`. What lives only "
+                + "inside the sandbox is lost; the workspace is not.";
+    }
+
+    private static SandboxProblem notServed(String sandboxName, String message, String fix) {
+        return new SandboxProblem("not-served", sandboxName, null, message, fix);
     }
 
     /** Saves a consistent snapshot; serialized so two concurrent registrations can't interleave writes. */

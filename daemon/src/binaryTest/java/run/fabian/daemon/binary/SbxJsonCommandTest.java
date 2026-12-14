@@ -80,6 +80,31 @@ class SbxJsonCommandTest {
                 sbxJson(other, "sandbox", "--kit-dir", KIT).out());
     }
 
+    /** Spec 0006 slice 1 (P7): the MCP mode decides whether a sandbox can be served at all. */
+    @Test
+    void readsTheMcpModeOfASandbox() {
+        String fixed = "{\"name\": \"claude-shop\", \"state\": \"running\", \"mcp_mode\": \"static\","
+                + " \"mcp_servers\": [\"goversbx\", \"goversbx-claude-shop\"]}";
+
+        assertEquals("mcp_mode=static\nmcp_server=goversbx\nmcp_server=goversbx-claude-shop\n", sbxJson(fixed, "mcp").out());
+        assertEquals("mcp_mode=dynamic\n", sbxJson("{\"name\": \"plain\", \"mcp_mode\": \"dynamic\", \"mcp_servers\": []}", "mcp").out());
+        assertEquals("mcp_mode=unknown\n", sbxJson("{\"name\": \"old\"}", "mcp").out());
+
+        Result missing = sbxJson("error: sandbox 'x' not found\n", "mcp");
+        assertEquals(1, missing.exit());
+        assertEquals("", missing.out());
+        assertTrue(!missing.err().isBlank());
+    }
+
+    @Test
+    void readsTheDaemonsAnswerToARegistration() {
+        Result refused = sbxJson("{\"sandboxName\":\"a\",\"applied\":false,\"output\":\"a is in dynamic MCP mode\\nrecreate it\"}", "registration");
+        assertEquals(0, refused.exit(), refused.err());
+        assertEquals("applied=false\na is in dynamic MCP mode\nrecreate it\n", refused.out());
+        assertEquals("applied=true\n", sbxJson("{\"sandboxName\":\"a\",\"applied\":true,\"output\":\"\"}", "registration").out());
+        assertEquals(1, sbxJson("{\"error\":\"sandbox name is required\"}", "registration").exit());
+    }
+
     @Test
     void whatIsNotSbxJsonIsAnErrorNotAGuess() {
         for (String input : List.of("error: sandbox \"x\" not found\n", "", "[]", "{\"kits\": []}")) {

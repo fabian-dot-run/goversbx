@@ -7,6 +7,7 @@ import run.fabian.daemon.mcp.tool.ListCredentialPermissionsTool;
 import run.fabian.daemon.mcp.tool.ListCredentialsTool;
 import run.fabian.daemon.mcp.tool.RequestCredentialTool;
 import run.fabian.daemon.mcp.tool.RequestNetworkAccessTool;
+import run.fabian.daemon.mcp.tool.SetupTool;
 import run.fabian.daemon.networkaccess.api.NetworkAccessApi;
 import run.fabian.daemon.sandboxidentity.api.SandboxIdentityApi;
 import io.modelcontextprotocol.json.McpJsonMapper;
@@ -26,23 +27,34 @@ import java.util.Map;
  */
 public final class McpContext {
 
-    /** Header a sandbox's kit-install step bakes into its MCP registration (see sandbox-kit). */
+    /**
+     * Header the sbx MCP gateway adds, on the host, to calls through a sandbox's own registration
+     * {@code goversbx-<sandbox>}; its value is that registration's header secret.
+     */
     public static final String SANDBOX_NAME_HEADER = "X-Goversbx-Sandbox-Name";
     /**
      * Key the raw identity header value is published under in
      * {@link io.modelcontextprotocol.server.McpSyncServerExchange#transportContext()}. This is the
-     * proxy-substituted secret token, not a sandbox name - a tool resolves it to a sandbox via
+     * sandbox's secret identity token, not a sandbox name - a tool resolves it to a sandbox via
      * {@link run.fabian.daemon.sandboxidentity.api.SandboxIdentityApi#resolveSandbox(String)}
      * and must never trust it as a name directly.
      */
     public static final String SANDBOX_NAME_CONTEXT_KEY = "sandboxName";
+    /** Path of the anchor endpoint; `goversbx setup` writes it into the user defaults. */
+    public static final String SETUP_ENDPOINT = "/mcp/setup";
+    private static final String VERSION = "0.8.0";
 
     private final HttpServletStreamableServerTransportProvider servlet;
     private final McpSyncServer server;
+    private final HttpServletStreamableServerTransportProvider setupServlet;
+    private final McpSyncServer setupServer;
 
-    private McpContext(HttpServletStreamableServerTransportProvider servlet, McpSyncServer server) {
+    private McpContext(HttpServletStreamableServerTransportProvider servlet, McpSyncServer server,
+            HttpServletStreamableServerTransportProvider setupServlet, McpSyncServer setupServer) {
         this.servlet = servlet;
         this.server = server;
+        this.setupServlet = setupServlet;
+        this.setupServer = setupServer;
     }
 
     public static McpContext build(NetworkAccessApi networkAccessApi, SandboxIdentityApi sandboxIdentityApi,
@@ -57,7 +69,7 @@ public final class McpContext {
                 .build();
 
         McpSyncServer server = McpServer.sync(servlet)
-                .serverInfo("goversbx-network", "0.7.0")
+                .serverInfo("goversbx-network", VERSION)
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
                 .tools(
                         RequestNetworkAccessTool.create(networkAccessApi, sandboxIdentityApi),
@@ -68,16 +80,34 @@ public final class McpContext {
                         ListCredentialsTool.create(credentialAccessApi, sandboxIdentityApi))
                 .build();
 
-        return new McpContext(servlet, server);
+        // The shared anchor registration (`goversbx` in the user defaults) points here: no identity,
+        // one tool whose name collides with none of the real ones (the gateway refuses collisions).
+        HttpServletStreamableServerTransportProvider setupServlet = HttpServletStreamableServerTransportProvider.builder()
+                .jsonMapper(jsonMapper)
+                .mcpEndpoint(SETUP_ENDPOINT)
+                .build();
+        McpSyncServer setupServer = McpServer.sync(setupServlet)
+                .serverInfo("goversbx-setup", VERSION)
+                .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
+                .tools(SetupTool.create(sandboxIdentityApi))
+                .build();
+
+        return new McpContext(servlet, server, setupServlet, setupServer);
     }
 
     /** The raw servlet to mount into the sandbox-facing Jetty instance (e.g. at "/mcp/*"). */
-    public HttpServletStreamableServerTransportProvider servlet() {
-        return servlet;
+    public jakarta.servlet.http.HttpServlet servlet() {
+        return new HeaderFlushingServlet(servlet);
+    }
+
+    /** The anchor's servlet, to mount at {@code SETUP_ENDPOINT + "/*"} - the longer mapping wins over "/mcp/*". */
+    public jakarta.servlet.http.HttpServlet setupServlet() {
+        return new HeaderFlushingServlet(setupServlet);
     }
 
     public void close() {
         server.closeGracefully();
+        setupServer.closeGracefully();
     }
 
     private static String firstNonBlank(String value, String fallback) {

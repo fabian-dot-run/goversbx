@@ -46,6 +46,10 @@ public final class ListCredentialsTool {
         if (sandbox.isEmpty()) {
             return CredentialToolSupport.retryAnswer(NAME);
         }
+        McpSchema.CallToolResult refused = CredentialToolSupport.refusal(sandboxIdentityApi, sandbox.get());
+        if (refused != null) {
+            return refused;
+        }
         List<CredentialView> credentials = api.credentialsOf(sandbox.get().name(), sandbox.get().id());
         if (credentials.isEmpty()) {
             return text("This sandbox holds no credentials. Request one with request_credential.");

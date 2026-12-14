@@ -1,30 +1,29 @@
 # syntax=docker/sandbox-kit:3
-# The goversbx mixin for every agent (sbx kit v3, needs sbx >= 0.51). Layer it onto any workload:
+# The goversbx mixin for every agent (sbx kit v3, needs sbx >= 0.55). Layer it onto any workload:
 #   sbx create claude --kit <this dir> ...        or, once, in ~/.sbxenv.yaml under `kits:`
-# It only touches what `sbx kit add` can apply (network allow rules, a bundled skill, install and
-# startup hooks, agent context) - no credentials, volumes, ports or generated files - so it can also
-# be added to an existing all-v3 sandbox (`goversbx upgrade`). Keep it that way.
+# It only touches what `sbx kit add` can apply (a bundled skill, install and startup hooks, agent
+# context) - no credentials, volumes, ports or generated files - so it can also be added to an
+# existing all-v3 sandbox (`goversbx upgrade`). Keep it that way.
+#
+# The kit carries no MCP endpoint and no network rule: since 0.8.0 the goversbx tools reach the
+# agent through the sandbox's own MCP gateway (`mcp-gateway`), where the daemon on the host loads a
+# registration per sandbox. Sandboxes do not call the daemon, so its port is not opened here
+# (docs/specs/0006-mcp-via-sbx-gateway). That only works for a sandbox in static MCP mode -
+# `goversbx setup` puts an `mcp.servers` entry into ~/.sbxenv.yaml that makes `sbx env` sandboxes
+# static; a sandbox created with a plain `sbx create --kit ...` is dynamic unless it gets
+# `--static-mcp`.
 schemaVersion: "3"
 kind: mixin
 displayName: goversbx network access
 description: >-
-  Lets the agent request outbound network access through the goversbx daemon running on the host,
-  with a human approving each host. Registers the daemon's MCP endpoint with the agent found in the
-  sandbox (Claude Code, opencode, pi, oh-my-pi, Antigravity CLI agy) and brings the
-  goversbx-network-access skill.
+  Lets the agent request outbound network access (and GitLab credentials) through the goversbx
+  daemon running on the host, with a human approving each request. The tools arrive through the
+  sandbox's MCP gateway; the kit brings the goversbx-network-access skill and the agent
+  instructions, removes the goversbx-network entry earlier versions wrote into the agent's config,
+  and points pi, oh-my-pi and the Antigravity CLI (agy) at the gateway.
   Does not start the daemon - it must already run on the host.
 
 args:
-  daemonHost:
-    default: "host.docker.internal"
-    description: "Hostname under which the sandbox reaches the goversbx daemon on the host"
-    pattern: '^[A-Za-z0-9.-]+$'
-    env: GOVERSBX_DAEMON_HOST
-  daemonPort:
-    default: "8787"
-    description: "The daemon's sandbox-facing port (GOVERSBX_SANDBOX_API_PORT)"
-    pattern: '^[0-9]{1,5}$'
-    env: GOVERSBX_DAEMON_PORT
   gitlabUrl:
     default: "https://gitlab.com"
     description: "The GitLab instance register-mcp.sh sets the sandbox's git credential helper for"
@@ -32,16 +31,6 @@ args:
     env: GOVERSBX_GITLAB_URL
 
 capabilities:
-  - type: com.docker.sandbox/network-policy@1
-    config:
-      runtime:
-        allow:
-          # The sbx proxy sees sandbox traffic to host.docker.internal as localhost (verified with
-          # scripts/diagnose-substitution.sh); the second entry covers a daemonHost that is not
-          # host.docker.internal.
-          - "localhost:${{ kit.args.daemonPort }}"
-          - "${{ kit.args.daemonHost }}:${{ kit.args.daemonPort }}"
-
   # Exposed by the runtime in every skills directory the composition declares (agent-skills@1:
   # ~/.claude/skills, omp-sbx's ~/.omp/agent/skills, ...). Optional, because a workload without
   # such a directory (shell) would otherwise refuse the kit; register-mcp.sh links the skill for
@@ -54,18 +43,18 @@ capabilities:
   - type: com.docker.sandbox/lifecycle@1
     config:
       install:
-        # Install time, so the registration is in place before the agent reads its config.
+        # Install time, so everything is in place before the agent reads its config.
         - command: sh /usr/share/goversbx/register-mcp.sh
           user: agent
-          env: [GOVERSBX_DAEMON_HOST, GOVERSBX_DAEMON_PORT, GOVERSBX_GITLAB_URL]
-          description: Register the goversbx-network MCP endpoint with the installed agents
+          env: [GOVERSBX_GITLAB_URL]
+          description: Set up the installed agents for goversbx (skill, instructions, git helper)
       startup:
-        # Fallback, and the path for agents installed after create. The script is add-only and
-        # idempotent: startup hooks run next to a live session.
+        # Fallback, and the path for agents installed after create. The script is idempotent:
+        # startup hooks run next to a live session.
         - command: sh /usr/share/goversbx/register-mcp.sh
           user: agent
-          env: [GOVERSBX_DAEMON_HOST, GOVERSBX_DAEMON_PORT, GOVERSBX_GITLAB_URL]
-          description: Register the goversbx-network MCP endpoint (startup fallback)
+          env: [GOVERSBX_GITLAB_URL]
+          description: Set up the installed agents for goversbx (startup fallback)
 
   # Exactly ONE agent-context version: a kit declaring @1 and @2 creates fine but breaks
   # `sbx env run` on the existing sandbox ("competing agent-context versions", sbx 0.51.0).
@@ -77,8 +66,12 @@ capabilities:
 
         Outbound network access from this sandbox is restricted. If the sandbox proxy blocks a request
         (HTTP 403, "Approval required for <host>", "Blocked by network policy"), or you need a host that
-        is probably not allowed yet, call `request_network_access` on the `goversbx-network` MCP server
-        instead of asking the user to run `sbx policy approval ...` / `sbx policy allow ...`: it asks the
-        human on the host, waits for the decision and applies it. Approvals are permanent for this
-        sandbox. Not for "Blocked by org policy" or "Blocked by local rule" (deny rules win). The
-        `goversbx-network-access` skill has the details.
+        is probably not allowed yet, call the `request_network_access` tool instead of asking the user
+        to run `sbx policy approval ...` / `sbx policy allow ...`: it asks the human on the host, waits
+        for the decision and applies it. Approvals are permanent for this sandbox. Not for "Blocked by
+        org policy" or "Blocked by local rule" (deny rules win).
+
+        The goversbx tools (`request_network_access`, `check_network_access_status`,
+        `request_credential`, ...) come through the sandbox's `mcp-gateway` MCP server. If you see
+        `goversbx_setup` but not `request_network_access`, call `goversbx_setup` once - the other
+        tools appear a moment later. The `goversbx-network-access` skill has the details.

@@ -19,10 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Spec 0003 slice 3, scenarios S1 and S5-S9 at the file level. */
+/** Spec 0003 slice 3, scenarios S1 and S5-S9, and spec 0006 slice 1, S7 (the anchor), at the file level. */
 class ConfigCommandTest {
 
     private static final String KIT = "/opt/goversbx/share/goversbx/kits/goversbx";
+    private static final String ANCHOR = "mcp:\n  servers:\n    - name: goversbx\n      url: http://127.0.0.1:8787/mcp/setup\n";
 
     @TempDir
     Path dir;
@@ -52,7 +53,7 @@ class ConfigCommandTest {
 
         assertEquals(ConfigCommand.OK, userDefaults(file, "--agent", "claude"));
 
-        assertEquals("schemaVersion: \"1\"\nagent: claude\nworkspace: ${{ env.projectDir }}\nkits:\n  - source: " + KIT + "\n",
+        assertEquals("schemaVersion: \"1\"\nagent: claude\nworkspace: ${{ env.projectDir }}\nkits:\n  - source: " + KIT + "\n" + ANCHOR,
                 Files.readString(file));
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
         assertFalse(Files.exists(backupOf(file)), "nothing to back up");
@@ -75,7 +76,7 @@ class ConfigCommandTest {
         assertEquals("workspace: .\n", Files.readString(file));
 
         assertEquals(ConfigCommand.OK, userDefaults(file, "--agent", "codex"));
-        assertEquals("workspace: .\nagent: codex\nkits:\n  - source: " + KIT + "\n", Files.readString(file));
+        assertEquals("workspace: .\nagent: codex\nkits:\n  - source: " + KIT + "\n" + ANCHOR, Files.readString(file));
     }
 
     @Test
@@ -85,10 +86,10 @@ class ConfigCommandTest {
 
         assertEquals(ConfigCommand.OK, userDefaults(file));
 
-        assertEquals("agent: claude\nworkspace: .\nkits:\n  - other\n  - source: " + KIT + "\n", Files.readString(file));
+        assertEquals("agent: claude\nworkspace: .\nkits:\n  - other\n  - source: " + KIT + "\n" + ANCHOR, Files.readString(file));
         assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
         assertEquals("agent: claude\nworkspace: .\nkits:\n  - other\n", Files.readString(backupOf(file)));
-        assertEquals("goversbx kit added\n", out.toString());
+        assertEquals("goversbx kit added\ngoversbx MCP entry added\n", out.toString());
     }
 
     @Test
@@ -133,6 +134,42 @@ class ConfigCommandTest {
         userDefaults(file);
         assertEquals(ConfigCommand.OK, userDefaults(file, "--check"));
         assertEquals("", out.toString());
+    }
+
+    /** Spec 0006 slice 1, S7: one anchor, idempotent, following the port, the user's servers untouched. */
+    @Test
+    void theAnchorIsKeptOnceAndFollowsThePort() throws IOException {
+        String mine = "mcp:\n  servers:\n    - name: mine  # theirs\n      url: https://mcp.example.com/mcp\n";
+        Path file = Files.writeString(dir.resolve(".sbxenv.yaml"), "agent: claude\nworkspace: .\nkits:\n  - " + KIT + "\n" + mine);
+
+        assertEquals(ConfigCommand.DRIFT, userDefaults(file, "--check"));
+        assertEquals("goversbx MCP entry added\n", out.toString());
+        assertEquals(ConfigCommand.OK, userDefaults(file));
+        String first = Files.readString(file);
+        assertEquals("agent: claude\nworkspace: .\nkits:\n  - " + KIT + "\n" + mine
+                + "    - name: goversbx\n      url: http://127.0.0.1:8787/mcp/setup\n", first);
+
+        assertEquals(ConfigCommand.OK, userDefaults(file));
+        assertEquals("", out.toString());
+        assertEquals(first, Files.readString(file));
+
+        assertEquals(ConfigCommand.DRIFT, userDefaults(file, "--check", "--port", "9001"));
+        assertEquals(ConfigCommand.OK, userDefaults(file, "--port", "9001"));
+        assertEquals(first.replace(":8787/", ":9001/"), Files.readString(file));
+        assertTrue(out.toString().startsWith("goversbx MCP entry URL set to http://127.0.0.1:9001/mcp/setup"), out.toString());
+        assertEquals(ConfigCommand.OK, userDefaults(file, "--check", "--port", "9001"));
+    }
+
+    /** 0.7.0 pinned the daemon's port in the kit entry; the kit has no such arg any more. */
+    @Test
+    void anOldEntryLosesItsDaemonPort() throws IOException {
+        Path file = Files.writeString(dir.resolve(".sbxenv.yaml"),
+                "agent: claude\nworkspace: .\nkits:\n  - source: " + KIT + "\n    args:\n      daemonPort: \"9001\"\n");
+
+        assertEquals(ConfigCommand.OK, userDefaults(file, "--port", "9001"));
+
+        assertEquals("agent: claude\nworkspace: .\nkits:\n  - source: " + KIT + "\n" + ANCHOR.replace(":8787/", ":9001/"), Files.readString(file));
+        assertTrue(out.toString().contains("daemonPort removed"), out.toString());
     }
 
     @Test

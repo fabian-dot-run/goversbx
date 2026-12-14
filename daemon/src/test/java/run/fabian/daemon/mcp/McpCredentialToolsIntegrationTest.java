@@ -213,11 +213,17 @@ class McpCredentialToolsIntegrationTest {
             }
 
             @Override
-            public void registerAnyUnregisteredSandboxes() {
+            public run.fabian.daemon.sandboxidentity.api.SetupReport registerAnyUnregisteredSandboxes() {
                 if (registered == null) {
                     throw new AssertionError("should not be called when the identity resolves");
                 }
                 registered.set(true);
+                return new run.fabian.daemon.sandboxidentity.api.SetupReport(0, 0, 0);
+            }
+
+            @Override
+            public Optional<String> refusalFor(SandboxRef sandbox) {
+                return Optional.empty();
             }
         };
     }

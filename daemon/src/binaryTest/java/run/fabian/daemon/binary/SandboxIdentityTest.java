@@ -7,7 +7,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -17,8 +16,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SandboxIdentityTest {
 
     private static String placeholderCall(DaemonProcess daemon) {
-        return Mcp.text(daemon.mcp(DaemonProcess.PLACEHOLDER).initialize()
+        String answer = Mcp.text(daemon.mcp(DaemonProcess.PLACEHOLDER).initialize()
                 .callTool("request_network_access", Mcp.args("host", "id.example", "reason", "r", "timeoutSeconds", 1)));
+        daemon.awaitSbxQuiet();   // the registration pass runs behind the answer
+        return answer;
     }
 
     @Test
@@ -27,19 +28,23 @@ class SandboxIdentityTest {
                 [{"name":"match-1","id":"i1","status":"running","agent":"claude","workspaces":["/w"],"created_at":"2026-10-14T00:00:00Z"},
                  {"name":"match-2","id":"i2","status":"stopped"},
                  {"name":"other","id":"i3","status":"running"}]""");
+        int port;
         try (DaemonProcess daemon = DaemonProcess.start(sbx, DaemonProcess.env("GOVERSBX_IDENTITY_SANDBOX_PATTERN", "match-.*"))) {
             assertTrue(placeholderCall(daemon).contains("registering it now"));
+            port = daemon.sandboxPort;
         }
-        List<String> secrets = sbx.calls().stream().filter(c -> c.startsWith("secret")).toList();
-        assertEquals(1, secrets.size(), secrets.toString());
-        // The token travels on stdin (never in argv, which `ps` shows) and sbx may not prompt.
-        // The substituted value is a per-sandbox secret token (gvsbx-<random>), never the name - that
-        // is the F1 fix: a value a sandbox could type in by hand (its own or a victim's name) must not
-        // resolve to an identity.
-        assertTrue(secrets.get(0).matches("secret set-custom --sandbox match-1 --host localhost"
-                        + " --env GOVERSBX_SANDBOX_TOKEN --placeholder " + Pattern.quote(DaemonProcess.PLACEHOLDER)
-                        + " --value-stdin --no-input <stdin:gvsbx-[A-Za-z0-9_-]+>"),
-                secrets.get(0));
+        // S1: add (endpoint on 127.0.0.1, header template), secret (token on stdin only, never in
+        // argv, which `ps` shows), load - in that order, and only for the running sandbox that matches.
+        // The token is a per-sandbox secret (gvsbx-<random>), never the name - the F1 fix.
+        List<String> writes = sbx.calls().stream().filter(c -> c.startsWith("mcp") || c.startsWith("secret")).toList();
+        assertEquals(3, writes.size(), writes.toString());
+        assertEquals("mcp add goversbx-match-1 --url http://127.0.0.1:" + port + "/mcp --skip-ssrf-check"
+                + " --header X-Goversbx-Sandbox-Name: ${token} --no-input", writes.get(0));
+        assertTrue(writes.get(1).matches("secret set mcp:goversbx-match-1:token --force --no-input <stdin:gvsbx-[A-Za-z0-9_-]+>"),
+                writes.get(1));
+        assertEquals("mcp load goversbx-match-1 --sandbox match-1 --no-input", writes.get(2));
+        assertTrue(sbx.calls().indexOf("inspect match-1 --format json --no-input") < sbx.calls().indexOf(writes.get(0)),
+                "the mode is read before anything is written: " + sbx.calls());
     }
 
     @Test
@@ -82,11 +87,11 @@ class SandboxIdentityTest {
     }
 
     @Test
-    void survivesAFailingSetCustom() {
+    void survivesAFailingSecretSet() {
         FakeSbx sbx = FakeSbx.create().running("fail-1").respond("secret", 1, "error: unknown flag: --target");
         try (DaemonProcess daemon = DaemonProcess.start(sbx)) {
             assertTrue(placeholderCall(daemon).contains("registering it now"));
-            assertTrue(daemon.log().contains("sbx secret set-custom failed (exit 1)"), daemon.log());
+            assertTrue(daemon.log().contains("sbx secret set failed (exit 1)"), daemon.log());
         }
     }
 
@@ -150,6 +155,7 @@ class SandboxIdentityTest {
             Mcp stale = restarted.mcp(staleToken).initialize();
             assertTrue(Mcp.text(stale.callTool("request_network_access",
                     Mcp.args("host", "heal.example", "reason", "r", "timeoutSeconds", 1))).contains("registering it now"));
+            restarted.awaitSbxQuiet();
             assertEquals(2, secretCalls(sbx), sbx.calls().toString());
             // What the proxy substitutes from now on is the fresh token, and that one works.
             assertTrue(Mcp.text(restarted.mcp(sbx.tokenFor("heal-1")).initialize().callTool("request_network_access",

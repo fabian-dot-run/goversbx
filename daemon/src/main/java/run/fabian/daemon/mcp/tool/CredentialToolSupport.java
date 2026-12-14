@@ -57,14 +57,15 @@ final class CredentialToolSupport {
     }
 
     /**
-     * Resolves the identity header exactly like request_network_access: an unresolvable value
+     * Resolves the identity header: an unresolvable value
      * triggers registration and the caller answers {@link #retryAnswer(String)}. The result names
      * the sandbox incarnation (a credential belongs to one, not to a name).
      */
     static Optional<SandboxRef> resolveSandbox(SandboxIdentityApi sandboxIdentityApi, String identityHeader) {
         Optional<SandboxRef> resolved = sandboxIdentityApi.resolveSandbox(identityHeader);
         if (resolved.isEmpty()) {
-            sandboxIdentityApi.registerAnyUnregisteredSandboxes();
+            // Not inside this call: the load would wait for the call, and the call for the load.
+            sandboxIdentityApi.requestRegistration();
         }
         return resolved;
     }
@@ -79,8 +80,19 @@ final class CredentialToolSupport {
         return text("This sandbox's identity isn't registered with the daemon yet - "
                 + "registering it now. Please retry " + toolName + " in a few seconds. "
                 + "If you still get this answer after about three retries, stop retrying: the daemon "
-                + "is reachable but could not register this sandbox with sbx - tell the user to check "
-                + "the goversbx daemon log on the host.");
+                + "is reachable but could not register this sandbox with sbx (a sandbox in dynamic MCP mode "
+                + "is not served) - tell the user to check the goversbx dashboard or daemon log on the host.");
+    }
+
+    /**
+     * The answer to a call that resolved to {@code sandbox} but must be refused all the same (its
+     * registration is attached to another sandbox, or it left static MCP mode), or null when the
+     * call may proceed. Every tool that acts for a sandbox asks this before doing anything.
+     */
+    static McpSchema.CallToolResult refusal(SandboxIdentityApi sandboxIdentityApi, SandboxRef sandbox) {
+        return sandboxIdentityApi.refusalFor(sandbox)
+                .map(reason -> McpSchema.CallToolResult.builder().isError(true).addTextContent(reason).build())
+                .orElse(null);
     }
 
     static String stringArg(Map<String, Object> args, String name) {

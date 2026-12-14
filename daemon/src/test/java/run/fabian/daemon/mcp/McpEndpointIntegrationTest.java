@@ -47,8 +47,13 @@ class McpEndpointIntegrationTest {
             }
 
             @Override
-            public void registerAnyUnregisteredSandboxes() {
+            public run.fabian.daemon.sandboxidentity.api.SetupReport registerAnyUnregisteredSandboxes() {
                 throw new AssertionError("should not be called when the identity resolves");
+            }
+
+            @Override
+            public java.util.Optional<String> refusalFor(SandboxRef sandbox) {
+                return java.util.Optional.empty();
             }
         };
     }
@@ -127,8 +132,14 @@ class McpEndpointIntegrationTest {
             }
 
             @Override
-            public void registerAnyUnregisteredSandboxes() {
+            public run.fabian.daemon.sandboxidentity.api.SetupReport registerAnyUnregisteredSandboxes() {
                 registrationTriggered.set(true);
+                return new run.fabian.daemon.sandboxidentity.api.SetupReport(0, 0, 0);
+            }
+
+            @Override
+            public java.util.Optional<String> refusalFor(SandboxRef sandbox) {
+                return java.util.Optional.empty();
             }
         };
         McpContext mcp = McpContext.build(service, sandboxIdentityApi, new StubCredentialAccessApi());

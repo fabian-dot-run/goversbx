@@ -17,9 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * `goversbx upgrade` against the real sbx (spec 0003 slice 4, S11-S13): sandboxes created WITHOUT
- * the goversbx kit get it afterwards - through `sbx kit add`, and through the exec fallback for
- * sandboxes sbx cannot add a kit to.
+ * `goversbx upgrade` against the real sbx (spec 0003 slice 4, S11-S13; spec 0006 slice 1, P7 and M4):
+ * sandboxes created WITHOUT the goversbx kit - but static, with the anchor - get it afterwards,
+ * through `sbx kit add` and through the exec fallback for sandboxes sbx cannot add a kit to, and are
+ * registered; a sandbox in dynamic MCP mode is refused before anything is changed.
  */
 @Order(6)
 @ExtendWith(E2eSuite.class)
@@ -34,32 +35,45 @@ class UpgradeTest {
     void upgradeAddsTheKitToAnExistingSandboxAndLeavesItAloneAfterwards() throws Exception {
         String name = env.config.sandboxPrefix + "-u";
         Path ws = Files.createDirectories(env.config.runDir.resolve("project-u"));
-        Sandbox u = createWithoutKit(name, ws);
+        Sandbox u = createStaticWithoutKit(name, ws);
         try {
             assertFalse(u.fileExists(SKILL), "a sandbox created without the kit already has the goversbx skill");
             u.sh("echo survives > /home/agent/keep.txt");
+            String idBefore = env.sbx.sandbox(name).map(row -> row.path("id").asText()).orElse("<missing>");
 
-            // sbx asks to approve the kit's network rules and takes that answer from a terminal only.
-            Launch upgrade = launch(ws, true, "upgrade");
+            // Up to 0.7 sbx asked to approve the kit's network rules and took the answer from a
+            // terminal only. The 0.8 kit has no network rule: measured here whether sbx still asks.
+            Launch upgrade = launch(ws, false, "upgrade");
+            if (upgrade.exit == 0) {
+                System.out.println("    MEASURED: `sbx kit add` of the 0.8 kit needs no terminal (no approval prompt)");
+            } else {
+                System.out.println("    MEASURED: `sbx kit add` of the 0.8 kit still fails without a terminal (exit " + upgrade.exit
+                        + ") - repeating on a pseudo-terminal, answering y");
+                upgrade = launch(ws, true, "upgrade");
+            }
             assertEquals(0, upgrade.exit, upgrade.out);
             assertTrue(upgrade.out.contains(name + " has goversbx now"), upgrade.out);
 
             assertTrue(env.sbx.run("inspect", name, "--format", "json").stdout().contains(env.config.kit().toString()),
                     "sbx inspect does not list the goversbx kit after the upgrade");
             assertTrue(u.fileExists(SKILL), "the goversbx skill is missing after the upgrade");
-            assertTrue(u.readFile("/home/agent/.claude.json").contains(env.config.daemonUrlFromSandbox() + "/mcp"),
-                    "goversbx-network is not registered with the daemon's URL after the upgrade");
+            assertFalse(u.readFile("/home/agent/.claude.json").contains("goversbx-network"),
+                    "the kit wrote a goversbx-network entry into Claude's config");
             assertEquals("survives", u.sh("cat /home/agent/keep.txt").lastLine(), "a file in the sandbox's home did not survive the upgrade");
-            assertPendingUnderOwnName(u, name);
+            // M4: `sbx kit add` swaps the container but keeps mode, attachments and the incarnation.
+            assertEquals("static", env.sbx.mcpMode(name), "sbx kit add changed the MCP mode");
+            assertEquals(idBefore, env.sbx.sandbox(name).map(row -> row.path("id").asText()).orElse("<missing>"), "sbx kit add changed the sandbox id");
+            assertRegisteredAndPendingUnderOwnName(u, name);
 
             Launch again = launch(ws, false, "upgrade", name);
             assertEquals(0, again.exit, again.out);
             assertTrue(again.out.contains("already has the goversbx kit"), again.out);
 
-            // The permissions are granted now: a refresh needs no terminal.
+            // Nothing left to approve: a refresh needs no terminal.
             Launch refresh = launch(ws, false, "upgrade", name, "--refresh");
             assertEquals(0, refresh.exit, refresh.out);
             assertTrue(u.fileExists(SKILL), "the goversbx skill is missing after the refresh");
+            assertTrue(env.sbx.mcpServers(name).contains(E2eConfig.registrationOf(name)), "the registration is gone after the refresh");
         } finally {
             u.remove();
         }
@@ -69,7 +83,7 @@ class UpgradeTest {
     void theExecFallbackBringsGoversbxWithoutTheKit() throws Exception {
         String name = env.config.sandboxPrefix + "-x";
         Path ws = Files.createDirectories(env.config.runDir.resolve("project-x"));
-        Sandbox x = createWithoutKit(name, ws);
+        Sandbox x = createStaticWithoutKit(name, ws);
         try {
             Launch upgrade = launch(ws, false, "upgrade", name, "--exec");
             assertEquals(0, upgrade.exit, upgrade.out);
@@ -77,27 +91,56 @@ class UpgradeTest {
 
             assertFalse(env.sbx.run("inspect", name, "--format", "json").stdout().contains(env.config.kit().toString()),
                     "the exec fallback must not show up as a kit");
-            assertTrue(x.daemonHealth().contains("\"ok\""), name + " cannot reach the daemon after `upgrade --exec`: " + x.daemonHealth());
-            assertTrue(x.readFile("/home/agent/.claude.json").contains(env.config.daemonUrlFromSandbox() + "/mcp"),
-                    "goversbx-network is not registered after `upgrade --exec`");
+            assertFalse(x.readFile("/home/agent/.claude.json").contains("goversbx-network"),
+                    "`upgrade --exec` wrote a goversbx-network entry into Claude's config");
+            assertTrue(x.readFile("/home/agent/.claude/CLAUDE.md").contains("<!-- goversbx:start -->"),
+                    "`upgrade --exec` did not write the goversbx rule into ~/.claude/CLAUDE.md");
             // Without a mixin kit sbx mounts the shared skills store read-only at ~/.claude/skills
             // (sbx 0.53): the skill is linked where that is possible, and said so where it is not.
             assertTrue(x.fileExists(SKILL) || upgrade.out.contains("skill not linked"),
                     "the skill is neither linked nor reported as not linkable:\n" + upgrade.out);
-            assertPendingUnderOwnName(x, name);
+            assertRegisteredAndPendingUnderOwnName(x, name);
         } finally {
             x.remove();
         }
     }
 
-    private Sandbox createWithoutKit(String name, Path workspace) {
+    /** P7: no kit and no registration can make a dynamic sandbox servable - refused before any change. */
+    @Test
+    void upgradeRefusesASandboxInDynamicMcpMode() throws Exception {
+        String name = env.config.sandboxPrefix + "-y";
+        Path ws = Files.createDirectories(env.config.runDir.resolve("project-y"));
         Sbx.Result created = env.sbx.run(Duration.ofMinutes(15),
-                List.of("create", "--no-progress", "--name", name, "claude", workspace.toString()));
-        assertTrue(created.ok(), "sbx create " + name + " (without a kit) failed:\n" + created.output());
+                List.of("create", "--no-progress", "--name", name, "claude", ws.toString()));
+        Sandbox y = Sandbox.existing(env.config, env.sbx, name, "claude", env.config.kit(), ws);
+        try {
+            assertTrue(created.ok(), "sbx create " + name + " (plain, dynamic) failed:\n" + created.output());
+            for (String[] args : new String[][] {{"upgrade", name}, {"upgrade", name, "--exec"}}) {
+                Launch upgrade = launch(ws, false, args);
+                assertEquals(1, upgrade.exit, upgrade.out);
+                assertTrue(upgrade.out.contains(name + " is in dynamic MCP mode") && upgrade.out.contains("sbx rm " + name),
+                        "goversbx " + String.join(" ", args) + " did not say that the sandbox must be recreated:\n" + upgrade.out);
+            }
+            assertFalse(env.sbx.run("inspect", name, "--format", "json").stdout().contains(env.config.kit().toString()),
+                    "the kit was added to a dynamic sandbox");
+            assertFalse(y.fileExists("/home/agent/.local/share/goversbx/register-mcp.sh"), "the exec fallback ran on a dynamic sandbox");
+            assertFalse(env.sbx.mcpRegistrations().contains(E2eConfig.registrationOf(name)), "a registration was made for a dynamic sandbox");
+        } finally {
+            y.remove();
+        }
+    }
+
+    /** Static (the anchor is attached, as after `goversbx setup`), but without the goversbx kit. */
+    private Sandbox createStaticWithoutKit(String name, Path workspace) {
+        Sbx.Result created = env.sbx.run(Duration.ofMinutes(15),
+                List.of("create", "--no-progress", "--static-mcp", env.config.anchor, "--name", name, "claude", workspace.toString()));
+        assertTrue(created.ok(), "sbx create " + name + " (static, without a kit) failed:\n" + created.output());
         return Sandbox.existing(env.config, env.sbx, name, "claude", env.config.kit(), workspace);
     }
 
-    private void assertPendingUnderOwnName(Sandbox sandbox, String name) {
+    private void assertRegisteredAndPendingUnderOwnName(Sandbox sandbox, String name) {
+        assertTrue(env.sbx.mcpServers(name).contains(E2eConfig.registrationOf(name)),
+                "the upgrade did not attach the sandbox's own registration: " + env.sbx.mcpServers(name));
         ToolResult first = sandbox.requestAccess(PROBE_HOST, 1);
         assertFalse(first.says("registering it now"), "the upgrade's registration did not hold: " + first);
         assertTrue(first.says("Still pending"), first.toString());
