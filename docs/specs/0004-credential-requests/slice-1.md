@@ -1,9 +1,10 @@
 # Slice 1: GitLab credential requests - request, approve, mint, rotate, expire
 
 Status: implementing (2026-11-24; the user decided P1-P8 and chose not to wait for M2's second
-run). Implemented; `./gradlew check` green (unit S1-S5, S20-S23, contract S6-S16, S18-S20, S22). `done` once
-`binaryTestNative`, the e2e S17 and M2's second run have passed on the host · Epic:
-[`epic.md`](epic.md) (decisions 1-8, facts 2, 3, 5, 9, 10) · Ships as: 0.7.0
+run). Implemented; `./gradlew check` green (unit S1-S5, S20-S23, contract S6-S16, S18-S20, S22).
+e2e S17 passed on the host 2026-12-14 (second run; the first failed on a wrong test assumption,
+fixed - see `docs/status.md`). `done` once `binaryTestNative` and M2's second run have passed on the
+host too · Epic: [`epic.md`](epic.md) (decisions 1-8, facts 2, 3, 5, 9, 10) · Ships as: 0.7.0
 
 ## Problem
 

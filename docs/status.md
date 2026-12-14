@@ -3,6 +3,31 @@
 Snapshot as of 2026-12-14, newest section first. This is the place to resume from. `docs/plan.md`
 has the full history and rationale (dated revision sections); `AGENTS.md` has the conventions.
 
+## GitLab credential e2e on the host: green after a test fix (2026-12-14)
+
+The user ran the opt-in `GitLabCredentialTest` on the host (sbx 0.55.0, real gitlab.com,
+`GOVERSBX_E2E_GITLAB_PROJECT=fabian.innoq/goversbx-spike`), twice.
+
+**First run failed on a wrong test assumption, not a daemon bug.** Everything the test is about
+worked: `request_credential` -> pending -> admin approve -> token minted with the user's `glab`
+(catalog 741 permissions), the GitLab API answered 200 from inside the sandbox with the placeholder,
+`download_code` and `push_code` each rotated to generation 2/3 with the previous token revoked, a
+plain `git clone` and a plain `git push` (throwaway branch, deleted) worked through the kit's
+credential helper, and the no-grant clone failed with "Approval required" and no prompt. The test's
+last step requested `read_project` again after three rotations and expected "Still pending", but the
+held credential covered it - the slice-1 contract ("Already held - no request was needed") answered
+Approved at once, correctly (pinned by the contract suite). Fixed: step 4 now requests `create_branch`
+(a catalog permission the sandbox does not hold, so it goes through the pending -> approve -> expire
+-> 401 path), and `requestAndApprove` accepts an "Already held" answer as a valid outcome.
+
+**Second run (2026-12-14): PASSED** (4m49s). Full path green: generation 1 (`read_project`, API 200),
+2 (`download_code`, CLONE-OK), 3 (`push_code`, PUSH-OK), 4 (`create_branch`, approved with a
+2-minute expiry) -> expired by the tick, the token revoked on gitlab.com, the API answered 401.
+S17 and slice-2 S4 are verified on the host now.
+
+Still open from the 0.8.0 list: `binaryTestNative`, M2 with a real `claude -p` turn, pi/oh-my-pi/
+Antigravity through the kit's gateway entry, M3 (E1/E5/E10), the `e2e-*.sh` rewrite.
+
 ## Release 0.8.0 tagged (2026-12-14)
 
 The user asked for the release with the host checks below still open. `CHANGELOG.md`'s section is

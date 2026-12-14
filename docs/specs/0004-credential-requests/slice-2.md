@@ -1,8 +1,8 @@
 # Slice 2: git over HTTPS without hand-built headers
 
-Status: accepted (2026-11-24, P1-P5 as proposed); M1-M3 are measured by the e2e S4 on the host
-before release · Epic: [`epic.md`](epic.md) (fact 3, "Git over HTTPS") · Ships with: 0.7.0
-(together with slice 1)
+Status: accepted (2026-11-24, P1-P5 as proposed); M1-M3 measured by the e2e S4 on the host, green
+2026-12-14 (`GitLabCredentialTest`, second run - see `docs/status.md`) · Epic: [`epic.md`](epic.md)
+(fact 3, "Git over HTTPS") · Ships with: 0.7.0 (together with slice 1)
 
 ## Problem
 

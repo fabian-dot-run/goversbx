@@ -90,7 +90,9 @@ class GitLabCredentialTest {
                 + " (branch " + branch + " may need deleting by hand):\n" + push.output());
 
         // 4. an approval with a 2-minute expiry -> generation 4 -> expired -> the API answers 401.
-        requestAndApprove(sandbox, daemon, project, "read_project", Instant.now().plus(Duration.ofMinutes(2)));
+        //    A permission the held scope already covers is answered "Already held" at once (slice-1
+        //    contract) - no request - so this step uses a permission the sandbox does not hold.
+        requestAndApprove(sandbox, daemon, project, "create_branch", Instant.now().plus(Duration.ofMinutes(2)));
         JsonNode generation4 = awaitCredential(daemon, sandbox, c -> c.path("generation").asInt() == 4);
         long lastTokenId = generation4.path("tokenId").asLong();
         JsonNode expired = awaitCredential(daemon, sandbox, Duration.ofMinutes(4),
@@ -108,6 +110,12 @@ class GitLabCredentialTest {
         String args = "{\"provider\":\"gitlab\",\"resource\":\"" + project + "\",\"permissions\":[\"" + permission
                 + "\"],\"reason\":\"goversbx e2e suite (S17/S4)\",\"timeoutSeconds\":1}";
         ToolResult pending = sandbox.callTool("request_credential", args, Duration.ofSeconds(90));
+        if (pending.says("Already held")) {
+            // The held credential covers the permission; answering without a request is the contract.
+            assertTrue(pending.says("no request was needed"), pending + "\nDaemon log tail:\n" + daemon.logTail(40));
+            return daemon.credentialOf(sandbox.name, "gitlab").orElseThrow(() -> new AssertionError(
+                    "the Already held answer names a credential " + sandbox.name + " does not hold"));
+        }
         assertTrue(pending.says("Still pending"), "expected a pending credential request: " + pending
                 + "\nDaemon log tail:\n" + daemon.logTail(40));
         JsonNode approved = daemon.approveCredential(pending.requestId(), expiresAt);
